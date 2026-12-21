@@ -1,0 +1,657 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  SUPPORTED_HOSTS,
+  detectEnvironment,
+  installHost,
+  recommendModels,
+  setupTrueground,
+  uninstallHost,
+  uninstallTrueground
+} from "../src/adapters.mjs";
+import { getConfigPath, loadConfig, resetConfig, saveConfig, setConfigKey } from "../src/config.mjs";
+import {
+  evaluateStopSignificance,
+  formatBlockReason,
+  handleStopHook,
+  handleUserPromptHook,
+  isSystemWrapperPrompt,
+  isTrivialReadOnlyCommand,
+  shouldBypassHooks
+} from "../src/hooks.mjs";
+import { recordOwnerIntentEvent } from "../src/intent.mjs";
+import { handleMcpRequest } from "../src/mcp.mjs";
+import { recordLivingDecision, retireAxiom, upsertAxiom, upsertHypothesis } from "../src/ontology.mjs";
+import { runReview } from "../src/review.mjs";
+import { createRuntime } from "../src/runtime.mjs";
+import { loadProject, mutateProject } from "../src/store.mjs";
+import { runDecisionWatches } from "../src/watch.mjs";
+import { createUiServer } from "../ui/server.mjs";
+
+const CLI_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "trueground.mjs");
+
+function makeTmpDir(prefix = "tg-test-") {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function baseInvestigate(overrides = {}) {
+  return {
+    verdict: "clear",
+    summary: "All claims verified against workspace.",
+    opportunity: "",
+    retract_alert_ids: [],
+    objection: {
+      category: "none",
+      impact: "none",
+      is_factual_error: false,
+      scope: "project",
+      threatened_purpose: "",
+      claim: "",
+      anchor: "",
+      best_defense: "",
+      reason: "",
+      next_check: "",
+      evidence: []
+    },
+    ontology_updates: {
+      new_axioms: [],
+      retire_axioms: [],
+      new_hypotheses: [],
+      update_hypotheses: [],
+      check_updates: [],
+      reconsider_decisions: [],
+      intent_updates: [],
+      new_decisions: [],
+      research_notes: []
+    },
+    ...overrides
+  };
+}
+
+function baseVerify(overrides = {}) {
+  return {
+    relation: "supports_builder",
+    reason: "Confirmed by independent read-only check.",
+    remaining_unknown: "",
+    missed_material_issue: false,
+    missed_reason: "",
+    confirmed_passed_check_ids: [],
+    verified_evidence: [],
+    counter_evidence: [],
+    ...overrides
+  };
+}
+
+test("1. Layered config (global -> local -> env) + typed get/set/reset + prototype guard", () => {
+  const tmp = makeTmpDir();
+  const stateDir = path.join(tmp, ".trueground");
+  try {
+    setConfigKey(stateDir, "reviewer.provider", "claude");
+    setConfigKey(stateDir, "reviewer.model", "opus");
+    setConfigKey(stateDir, "reviewer.web", "false");
+    setConfigKey(stateDir, "verifier.enabled", "true");
+    setConfigKey(stateDir, "hooks.block_on_minor", "true");
+
+    const cfg = loadConfig(stateDir, { layered: false, includeEnv: false });
+    assert.equal(getConfigPath(cfg, "reviewer.provider"), "claude");
+    assert.equal(getConfigPath(cfg, "reviewer.model"), "opus");
+    assert.equal(getConfigPath(cfg, "reviewer.web"), false);
+    assert.equal(getConfigPath(cfg, "hooks.block_on_minor"), true);
+
+    assert.throws(() => setConfigKey(stateDir, "__proto__.polluted", "true"), { code: "INVALID_CONFIG_KEY" });
+    assert.throws(() => setConfigKey(stateDir, "reviewer.provider", "evil_shell"), { code: "INVALID_CONFIG" });
+
+    const prev = process.env.TRUEGROUND_REVIEWER_MODEL;
+    process.env.TRUEGROUND_REVIEWER_MODEL = "env-override-model";
+    try {
+      const envCfg = loadConfig(stateDir, { layered: false, includeEnv: true });
+      assert.equal(envCfg.reviewer.model, "env-override-model");
+    } finally {
+      if (prev === undefined) delete process.env.TRUEGROUND_REVIEWER_MODEL;
+      else process.env.TRUEGROUND_REVIEWER_MODEL = prev;
+    }
+
+    const reset = resetConfig(stateDir);
+    assert.equal(reset.reviewer.provider, "codex");
+    assert.equal(reset.reviewer.web, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("2. Multi-provider runtime + dynamic model selection via MCP & owner override policy", () => {
+  const tmp = makeTmpDir();
+  const stateDir = path.join(tmp, ".trueground");
+  try {
+    assert.throws(() => createRuntime({ reviewerProvider: "bash" }), { code: "INVALID_PROVIDER" });
+    const rtDisabledVer = createRuntime({ reviewerProvider: "claude", reviewerModel: "opus", verifierEnabled: false });
+    assert.equal(rtDisabledVer.reviewerId, "claude");
+    assert.equal(rtDisabledVer.verifierId, null);
+
+    // Default policy allows agent to pick Codex Astra for a review even when config default is Claude!
+    saveConfig(stateDir, (cur) => ({
+      ...cur,
+      reviewer: { ...cur.reviewer, provider: "claude", model: "sonnet" },
+      verifier: { ...cur.verifier, provider: "claude", model: "opus", enabled: true },
+      policy: { allow_agent_model_override: true, allow_agent_web_override: true }
+    }));
+
+    const fake = (step) => (step === "investigate" ? baseInvestigate() : step === "verify" ? baseVerify() : { recommendation: "check", alternative: "alt", would_change_if: "x", key_assumptions: [], questions_to_test: [] });
+    const res1 = handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "trueground_review",
+          arguments: {
+            goal: "Choose architecture",
+            proposal: "Use SQLite locally.",
+            reviewer_provider: "codex",
+            reviewer_model: "gpt-6.3-astra",
+            verifier_provider: "claude",
+            verifier_model: "opus"
+          }
+        }
+      },
+      { stateDir, fakeHandler: fake }
+    );
+    const parsed1 = JSON.parse(res1.result.content[0].text);
+    assert.equal(parsed1.reviewer, "codex:gpt-6.3-astra");
+
+    // When owner disables allow_agent_model_override, configured defaults win!
+    setConfigKey(stateDir, "policy.allow_agent_model_override", "false");
+    const res2 = handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "trueground_review",
+          arguments: {
+            goal: "Choose architecture",
+            proposal: "Use SQLite locally.",
+            reviewer_provider: "codex",
+            reviewer_model: "gpt-6.3-astra"
+          }
+        }
+      },
+      { stateDir, fakeHandler: fake }
+    );
+    const parsed2 = JSON.parse(res2.result.content[0].text);
+    assert.equal(parsed2.reviewer, "claude:sonnet");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("3. Universal host adapters: global & local, hooks+mcp / prompt+mcp / mcp, idempotency & clean uninstall", () => {
+  const tmp = makeTmpDir();
+  const fakeHome = path.join(tmp, "home");
+  const fakeRepo = path.join(tmp, "repo");
+  fs.mkdirSync(path.join(fakeHome, ".claude"), { recursive: true });
+  fs.mkdirSync(path.join(fakeHome, ".codex"), { recursive: true });
+  fs.mkdirSync(path.join(fakeRepo, ".git"), { recursive: true });
+
+  // Seed existing unrelated user hooks, MCP servers, TOML, and CLAUDE.md/AGENTS.md to verify zero clobbering!
+  fs.writeFileSync(
+    path.join(fakeHome, ".claude", "settings.json"),
+    JSON.stringify({
+      hooks: {
+        SessionStart: [{ hooks: [{ type: "command", command: "echo keep-me" }] }],
+        Stop: [
+          {
+            hooks: [
+              { type: "command", command: "echo keep-sibling" },
+              { type: "command", command: 'node "C:/old/steelman-v3/bin/steelman.mjs" hook stop' }
+            ]
+          }
+        ]
+      }
+    }),
+    "utf8"
+  );
+  fs.writeFileSync(path.join(fakeHome, ".codex", "config.toml"), 'model = "gpt-6.3-astra"\n', "utf8");
+  fs.writeFileSync(path.join(fakeRepo, "AGENTS.md"), "# Existing Repo Instructions\nKeep this untouched.\n", "utf8");
+
+  try {
+    // Global Claude hooks+mcp with cleanLegacy=true removes old steelman hook while preserving keep-sibling & SessionStart!
+    const gSetup = setupTrueground({
+      cliPath: CLI_PATH,
+      scope: "global",
+      mode: "hooks+mcp",
+      hosts: ["claude", "codex"],
+      cwd: fakeRepo,
+      homeDir: fakeHome,
+      reviewer: { provider: "codex", model: "gpt-6.3-astra", reasoning_effort: "medium", web: true },
+      verifier: { provider: "claude", model: null, enabled: true },
+      cleanLegacy: true
+    });
+    assert.equal(gSetup.scope, "global");
+
+    const claudeSettings = JSON.parse(fs.readFileSync(path.join(fakeHome, ".claude", "settings.json"), "utf8"));
+    assert.equal(claudeSettings.hooks.SessionStart[0].hooks[0].command, "echo keep-me");
+    const stopCmds = claudeSettings.hooks.Stop.flatMap((g) => g.hooks.map((h) => h.command));
+    assert.ok(stopCmds.includes("echo keep-sibling"));
+    assert.ok(!stopCmds.some((c) => c.includes("steelman")));
+    assert.ok(stopCmds.some((c) => c.includes("trueground.mjs") && c.includes("hook stop")));
+
+    const claudeMcp = JSON.parse(fs.readFileSync(path.join(fakeHome, ".claude.json"), "utf8"));
+    assert.equal(claudeMcp.mcpServers.trueground.command, "node");
+
+    const codexToml = fs.readFileSync(path.join(fakeHome, ".codex", "config.toml"), "utf8");
+    assert.ok(codexToml.includes('model = "gpt-6.3-astra"'));
+    assert.ok(codexToml.includes("[mcp_servers.trueground]"));
+
+    // Idempotent re-run must not duplicate blocks or hooks!
+    setupTrueground({
+      cliPath: CLI_PATH,
+      scope: "global",
+      mode: "hooks+mcp",
+      hosts: ["claude", "codex"],
+      cwd: fakeRepo,
+      homeDir: fakeHome,
+      reviewer: { provider: "codex", model: "gpt-6.3-astra" },
+      verifier: { provider: "claude", enabled: true }
+    });
+    const codexToml2 = fs.readFileSync(path.join(fakeHome, ".codex", "config.toml"), "utf8");
+    assert.equal(codexToml2.match(/\[mcp_servers\.trueground\]/g).length, 1);
+
+    // Local setup across all remaining hosts in prompt+mcp mode!
+    const lSetup = setupTrueground({
+      cliPath: CLI_PATH,
+      scope: "local",
+      mode: "prompt+mcp",
+      hosts: ["gemini", "cursor", "antigravity", "opencode", "copilot"],
+      cwd: fakeRepo,
+      homeDir: fakeHome,
+      reviewer: { provider: "claude", model: "opus" },
+      verifier: { provider: "gemini", enabled: true }
+    });
+    assert.equal(lSetup.state_dir, path.join(fakeRepo, ".trueground"));
+    assert.ok(fs.existsSync(path.join(fakeRepo, ".gemini", "settings.json")));
+    assert.ok(fs.existsSync(path.join(fakeRepo, ".cursor", "rules", "trueground.mdc")));
+    assert.ok(fs.existsSync(path.join(fakeRepo, "opencode.json")));
+    assert.ok(fs.existsSync(path.join(fakeRepo, ".github", "copilot-instructions.md")));
+    assert.ok(fs.readFileSync(path.join(fakeRepo, "AGENTS.md"), "utf8").includes("<!-- trueground:start -->"));
+
+    // Clean uninstall removes ONLY Trueground entries and restores original user content!
+    uninstallTrueground({ scope: "global", cwd: fakeRepo, homeDir: fakeHome });
+    uninstallTrueground({ scope: "local", cwd: fakeRepo, homeDir: fakeHome });
+
+    const claudeAfter = JSON.parse(fs.readFileSync(path.join(fakeHome, ".claude", "settings.json"), "utf8"));
+    assert.equal(claudeAfter.hooks.SessionStart[0].hooks[0].command, "echo keep-me");
+    const stopAfter = claudeAfter.hooks.Stop.flatMap((g) => g.hooks.map((h) => h.command));
+    assert.deepEqual(stopAfter, ["echo keep-sibling"]);
+
+    const codexAfter = fs.readFileSync(path.join(fakeHome, ".codex", "config.toml"), "utf8").trim();
+    assert.equal(codexAfter, 'model = "gpt-6.3-astra"');
+
+    const agentsAfter = fs.readFileSync(path.join(fakeRepo, "AGENTS.md"), "utf8").trim();
+    assert.equal(agentsAfter, "# Existing Repo Instructions\nKeep this untouched.");
+    assert.equal(fs.existsSync(path.join(fakeRepo, ".cursor", "rules", "trueground.mdc")), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("4. Cross-model & single-provider detection recommendations", () => {
+  const cross = recommendModels({ claude: { available: true }, codex: { available: true } }, "claude");
+  assert.equal(cross.reviewer.provider, "codex");
+  assert.equal(cross.verifier.provider, "claude");
+
+  const reverse = recommendModels({ claude: { available: true }, codex: { available: true } }, "codex");
+  assert.equal(reverse.reviewer.provider, "claude");
+  assert.equal(reverse.verifier.provider, "codex");
+
+  const claudeOnly = recommendModels({ claude: { available: true }, codex: { available: false } }, "claude");
+  assert.equal(claudeOnly.reviewer.provider, "claude");
+  assert.equal(claudeOnly.verifier.provider, "claude");
+
+  const apiOnly = recommendModels({ "openai-compatible": { available: true } }, "cursor");
+  assert.equal(apiOnly.reviewer.provider, "openai-compatible");
+
+  const tmp = makeTmpDir();
+  try {
+    const env = detectEnvironment({
+      cwd: tmp,
+      homeDir: tmp,
+      providersOverride: { claude: { available: true, version: "2.1" }, codex: { available: true, version: "0.177" } }
+    });
+    assert.ok(env.recommended.command.includes("trueground setup --non-interactive"));
+    assert.equal(env.recommended.reviewer.provider, "codex");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("5. Owner intent authority, pivot auto-withdrawal, and factual error survival", () => {
+  const tmp = makeTmpDir();
+  const stateDir = path.join(tmp, ".trueground");
+  try {
+    mutateProject(stateDir, "p1", (doc) => {
+      recordOwnerIntentEvent(doc, {
+        operation: "establish",
+        purpose: "sell_product",
+        purposeKind: "sell",
+        ownerQuote: "We are building this to sell to enterprise teams."
+      });
+    });
+
+    const r1 = runReview({
+      stateDir,
+      projectId: "p1",
+      goal: "Ship MVP",
+      proposal: "Skip billing and auth for launch.",
+      phase: "deciding",
+      fakeHandler: (step) => {
+        if (step === "investigate") {
+          return baseInvestigate({
+            verdict: "challenge",
+            summary: "Missing billing threatens sell_product.",
+            objection: {
+              category: "scope_drift",
+              impact: "material",
+              is_factual_error: false,
+              scope: "project",
+              threatened_purpose: "sell_product",
+              claim: "No billing implemented",
+              anchor: "proposal",
+              best_defense: "Faster prototype",
+              reason: "Cannot sell without billing.",
+              next_check: "Confirm commercial scope",
+              evidence: [{ locator: "src/app.js:1", quote: "no billing", origin: "workspace_observed", source_family: "file:src/app.js", scope: "project" }]
+            }
+          });
+        }
+        if (step === "verify") return baseVerify({ relation: "supports_objection" });
+        return { recommendation: "check", alternative: "alt", would_change_if: "pivot", key_assumptions: [], questions_to_test: [] };
+      }
+    });
+    assert.equal(r1.route, "nudge_issued");
+    assert.equal(loadProject(stateDir, "p1").inbox.filter((i) => i.status === "open").length, 1);
+
+    // Owner pivots to have_fun -> non-factual commercial alert withdraws automatically!
+    const { result: piv } = mutateProject(stateDir, "p1", (doc) =>
+      recordOwnerIntentEvent(doc, {
+        operation: "pivot",
+        purpose: "weekend_fun",
+        purposeKind: "have_fun",
+        ownerQuote: "Actually forget selling, this is just a weekend fun build."
+      })
+    );
+    assert.equal(piv.withdrawn_alerts.length, 1);
+
+    // Genuine factual error still triggers even after pivot to have_fun!
+    const r2 = runReview({
+      stateDir,
+      projectId: "p1",
+      goal: "Check math",
+      proposal: "Reduction is 107.94%.",
+      phase: "deciding",
+      fakeHandler: (step) => {
+        if (step === "investigate") {
+          return baseInvestigate({
+            verdict: "challenge",
+            summary: "Impossible percentage.",
+            objection: {
+              category: "factual_error",
+              impact: "material",
+              is_factual_error: true,
+              scope: "project",
+              threatened_purpose: "sell_product",
+              claim: "Reduction exceeds 100%",
+              anchor: "math.js:4",
+              best_defense: "Typo",
+              reason: "Percentage reduction cannot exceed 100%.",
+              next_check: "Fix formula",
+              evidence: [{ locator: "math.js:4", quote: "reduction = 107.94", origin: "workspace_observed", source_family: "file:math.js", scope: "project" }]
+            }
+          });
+        }
+        if (step === "verify") return baseVerify({ relation: "supports_objection" });
+        return { recommendation: "check", alternative: "alt", would_change_if: "x", key_assumptions: [], questions_to_test: [] };
+      }
+    });
+    assert.equal(r2.route, "nudge_issued");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("6. ATMS premise propagation, hypothesis falsification, and artifact-bound persistent check clearance", () => {
+  const tmp = makeTmpDir();
+  const stateDir = path.join(tmp, ".trueground");
+  try {
+    let ax1, ax2, decAll, decAny;
+    mutateProject(stateDir, "p2", (doc) => {
+      ax1 = upsertAxiom(doc, {
+        statement: "Vendor costs $0.06/min",
+        subject: "vendor_price",
+        scope: "global",
+        evidence: [{ locator: "https://vendor.example/pricing", quote: "$0.06 per minute", origin: "public_primary", scope: "global" }],
+        verifiedBy: "reviewer"
+      }).axiom;
+      ax2 = upsertAxiom(doc, {
+        statement: "Self-hosting takes 1 day",
+        subject: "self_host_effort",
+        scope: "project",
+        evidence: [{ locator: "ops/plan.md:2", quote: "1 day setup", origin: "workspace_observed", scope: "project" }],
+        verifiedBy: "reviewer"
+      }).axiom;
+      decAll = recordLivingDecision(doc, {
+        title: "Self-host voice",
+        goal: "Keep cost low",
+        choice: "Self-host",
+        premiseIds: [ax1.id, ax2.id],
+        supportRule: "all_required",
+        wouldReconsiderIf: "Vendor drops below $0.04/min",
+        ownerApproved: true
+      });
+      decAny = recordLivingDecision(doc, {
+        title: "Keep fallback option",
+        goal: "Redundancy",
+        choice: "Dual path",
+        premiseIds: [ax1.id, ax2.id],
+        supportRule: "any_sufficient",
+        wouldReconsiderIf: "Both premises fail",
+        ownerApproved: true
+      });
+    });
+
+    // Retire ax1 -> decAll reopens, decAny stays active because ax2 is still healthy!
+    mutateProject(stateDir, "p2", (doc) => {
+      const ret = retireAxiom(doc, {
+        id: ax1.id,
+        reason: "Price dropped to $0.03/min",
+        replacementStatement: "Vendor costs $0.03/min",
+        evidence: [{ locator: "https://vendor.example/pricing", quote: "$0.03 per minute", origin: "public_primary", scope: "global" }],
+        verifiedBy: "watch_live"
+      });
+      assert.deepEqual(ret.affected_decisions, [decAll.id]);
+    });
+
+    const docAfter = loadProject(stateDir, "p2");
+    assert.equal(docAfter.ontology.decisions.find((d) => d.id === decAll.id).status, "reconsider");
+    assert.equal(docAfter.ontology.decisions.find((d) => d.id === decAny.id).status, "active");
+
+    // Failed check bound to file_a.js CANNOT be cleared by evidence for file_b.js!
+    runReview({
+      stateDir,
+      projectId: "p2",
+      goal: "Verify parser",
+      proposal: "Parser written.",
+      phase: "deciding",
+      skipBlind: true,
+      fakeHandler: (step) => {
+        if (step === "investigate") {
+          return baseInvestigate({
+            ontology_updates: {
+              ...baseInvestigate().ontology_updates,
+              check_updates: [{
+                check_id: "parser_tests",
+                applies_to: "src/file_a.js",
+                criterion: "Unit tests pass",
+                status: "failed",
+                observed: "3 tests failing",
+                evidence: [{ locator: "src/file_a.js:10", quote: "FAIL 3 tests", origin: "test_output", source_family: "file:src/file_a.js", scope: "project" }]
+              }]
+            }
+          });
+        }
+        return baseVerify();
+      }
+    });
+    assert.equal(loadProject(stateDir, "p2").checks[0].status, "failed");
+
+    runReview({
+      stateDir,
+      projectId: "p2",
+      goal: "Verify parser",
+      proposal: "Fixed parser.",
+      phase: "committing",
+      skipBlind: true,
+      fakeHandler: (step) => {
+        if (step === "investigate") {
+          return baseInvestigate({
+            ontology_updates: {
+              ...baseInvestigate().ontology_updates,
+              check_updates: [{
+                check_id: "parser_tests",
+                applies_to: "src/file_b.js",
+                criterion: "Unit tests pass",
+                status: "passed",
+                observed: "Passed on file_b",
+                evidence: [{ locator: "src/file_b.js:10", quote: "PASS", origin: "test_output", source_family: "file:src/file_b.js", scope: "project" }]
+              }]
+            }
+          });
+        }
+        return baseVerify({ relation: "supports_builder", confirmed_passed_check_ids: ["parser_tests"] });
+      }
+    });
+    assert.equal(loadProject(stateDir, "p2").checks[0].status, "failed");
+    assert.equal(loadProject(stateDir, "p2").checks[0].rejected_attempts[0].reason, "artifact_mismatch");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("7. Hooks: significance gating, MCP dedup, non-blocking retraction, structured block, bypasses", () => {
+  const tmp = makeTmpDir();
+  const stateDir = path.join(tmp, ".trueground");
+  const repoDir = path.join(tmp, "myrepo");
+  fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true });
+  try {
+    assert.equal(isTrivialReadOnlyCommand("git status"), true);
+    assert.equal(isTrivialReadOnlyCommand("Get-ChildItem"), true);
+    assert.equal(isTrivialReadOnlyCommand("npm test"), false);
+    assert.equal(isSystemWrapperPrompt("<system-reminder>hi</system-reminder>"), true);
+
+    // Pre-delivery MCP dedup skips redundant Stop review!
+    const dedup = evaluateStopSignificance({
+      latestUser: "Check this plan",
+      latestAssistant: "Implemented changes.",
+      latestTurnTools: [{ name: "mcp__trueground__trueground_review", target: "" }]
+    });
+    assert.equal(dedup.run, false);
+    assert.equal(dedup.reason, "already_reviewed_via_mcp_this_turn");
+
+    // Capture owner prompt -> Stop hook with verified defect emits structured block!
+    handleUserPromptHook({ cwd: repoDir, session_id: "s1", prompt: "Audit my code changes and verify tests." }, { stateDir });
+    const blockOut = handleStopHook(
+      {
+        cwd: repoDir,
+        session_id: "s1",
+        last_assistant_message: "All tests pass and ready to ship."
+      },
+      {
+        stateDir,
+        fakeHandler: (step) => {
+          if (step === "investigate") {
+            return baseInvestigate({
+              verdict: "challenge",
+              summary: "Test suite actually failed.",
+              opportunity: "Also simplify helper.",
+              objection: {
+                category: "factual_error",
+                impact: "material",
+                is_factual_error: true,
+                scope: "project",
+                threatened_purpose: "",
+                claim: "Tests fail",
+                anchor: "test/app.test.mjs:12",
+                best_defense: "Forgot to rerun",
+                reason: "Assertion failed on line 12.",
+                next_check: "Fix line 12 and rerun npm test.",
+                evidence: [{ locator: "test/app.test.mjs:12", quote: "AssertionError: expected 2 to equal 3", origin: "test_output", source_family: "file:test/app.test.mjs", scope: "project" }]
+              }
+            });
+          }
+          if (step === "verify") return baseVerify({ relation: "supports_objection" });
+          return { recommendation: "check", alternative: "alt", would_change_if: "pass", key_assumptions: [], questions_to_test: [] };
+        }
+      }
+    );
+    assert.equal(blockOut.decision, "block");
+    assert.ok(blockOut.reason.includes("REQUIRED FIX (factual_error):"));
+    assert.ok(blockOut.reason.includes("VERIFIED EVIDENCE:"));
+    assert.ok(blockOut.reason.includes("OPTIONAL SUGGESTION (non-blocking):"));
+
+    // .trueground-ignore bypasses hooks cleanly!
+    fs.writeFileSync(path.join(repoDir, ".trueground-ignore"), "", "utf8");
+    assert.equal(shouldBypassHooks(repoDir), "ignore_file");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("8. Owner Console UI CSRF protection + CLI detect/setup/doctor --smoke end-to-end", async () => {
+  const tmp = makeTmpDir();
+  const stateDir = path.join(tmp, ".trueground");
+  try {
+    const { server, csrfToken } = createUiServer({ stateDir });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    try {
+      const htmlRes = await fetch(`http://127.0.0.1:${port}/`);
+      assert.equal(htmlRes.status, 200);
+      const html = await htmlRes.text();
+      assert.ok(html.includes("<title>Trueground Owner Console</title>"));
+      assert.ok(!html.includes("Steelman"));
+
+      const badPost = await fetch(`http://127.0.0.1:${port}/api/intent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ purpose: "test", owner_quote: "test" })
+      });
+      assert.equal(badPost.status, 403);
+
+      const goodPost = await fetch(`http://127.0.0.1:${port}/api/intent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Trueground-Token": csrfToken },
+        body: JSON.stringify({ operation: "establish", purpose: "accuracy", purpose_kind: "research", owner_quote: "Every number must match primary sources." })
+      });
+      assert.equal(goodPost.status, 200);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+
+    // CLI detect --json + doctor --smoke --json
+    const detectRun = spawnSync(process.execPath, [CLI_PATH, "detect", "--json"], { encoding: "utf8" });
+    assert.equal(detectRun.status, 0);
+    const det = JSON.parse(detectRun.stdout);
+    assert.ok(det.providers && det.recommended);
+
+    const docRun = spawnSync(process.execPath, [CLI_PATH, "doctor", "--state", stateDir, "--smoke", "--json"], { encoding: "utf8" });
+    const doc = JSON.parse(docRun.stdout);
+    assert.equal(doc.smoke.ok, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

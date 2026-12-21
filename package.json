@@ -1,0 +1,56 @@
+{
+  "name": "trueground",
+  "version": "1.0.0-alpha.1",
+  "type": "module",
+  "description": "Independent, read-only oversight, epistemic memory, and live ground-truth checks for AI agents (Claude Code, Codex, Gemini CLI, Cursor, OpenCode, MCP).",
+  "homepage": "https://trueground.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jordan-gibbs/trueground.git"
+  },
+  "license": "MIT",
+  "keywords": [
+    "trueground",
+    "ai-agents",
+    "claude-code",
+    "codex",
+    "gemini-cli",
+    "cursor",
+    "opencode",
+    "mcp",
+    "hooks",
+    "oversight",
+    "verification",
+    "epistemic-memory"
+  ],
+  "bin": {
+    "trueground": "bin/trueground.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "ui/",
+    "README.md",
+    "SETUP.md",
+    "SKILL.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": "./src/review.mjs",
+    "./config": "./src/config.mjs",
+    "./adapters": "./src/adapters.mjs",
+    "./hooks": "./src/hooks.mjs",
+    "./mcp": "./src/mcp.mjs",
+    "./runtime": "./src/runtime.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/trueground.test.mjs",
+    "doctor": "node bin/trueground.mjs doctor",
+    "detect": "node bin/trueground.mjs detect --json",
+    "setup": "node bin/trueground.mjs setup",
+    "ui": "node bin/trueground.mjs ui"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

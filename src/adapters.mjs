@@ -1,0 +1,656 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { VALID_MODES, VALID_SCOPES, loadConfig, saveConfig } from "./config.mjs";
+import { detectProviders } from "./runtime.mjs";
+import {
+  TruegroundError,
+  defaultGlobalStateDir,
+  findWorkspaceRoot,
+  readRawJsonFile,
+  writeJsonAtomic,
+  writeTextAtomic
+} from "./store.mjs";
+
+export const SUPPORTED_HOSTS = ["claude", "codex", "gemini", "cursor", "antigravity", "opencode", "copilot"];
+export const HOOK_CAPABLE_HOSTS = new Set(["claude"]);
+
+const PROMPT_START = "<!-- trueground:start -->";
+const PROMPT_END = "<!-- trueground:end -->";
+const TOML_START = "# trueground:start";
+const TOML_END = "# trueground:end";
+
+export function buildPromptBlock() {
+  return [
+    PROMPT_START,
+    "## Trueground Oversight",
+    "",
+    "Trueground is connected via MCP (`trueground_review`, `trueground_status`, `trueground_ontology`, `trueground_hypothesis`, `trueground_decide`, `trueground_check_watches`, `trueground_evidence`).",
+    "",
+    "- Before committing to major architecture, pricing, model, or scientific claims, or before declaring multi-file work complete, call `trueground_review` with the owner's actual `goal` and your current `proposal`.",
+    "- Keep `goal` free of your own draft proposal so Pass 1 stays unanchored and blind.",
+    "- Skip `trueground_review` on trivial edits, formatting, or simple file reads.",
+    "- Pre-register risky bets with `trueground_hypothesis` and record major architectural choices as drafts with `trueground_decide` (the owner approves decisions and intent pivots).",
+    "- You can select a specific reviewer or verifier model per review (`reviewer_provider`, `reviewer_model`, `verifier_provider`, `verifier_model`) when configured policy allows it.",
+    PROMPT_END
+  ].join("\n");
+}
+
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function upsertMarkedBlock(filePath, startMarker, endMarker, blockText) {
+  const existing = fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, "") : "";
+  const re = new RegExp(`${escapeRegExp(startMarker)}[\\s\\S]*?${escapeRegExp(endMarker)}`, "m");
+  let next;
+  if (re.test(existing)) {
+    next = existing.replace(re, blockText);
+  } else if (existing.trim().length > 0) {
+    next = `${existing.replace(/\s*$/, "")}\n\n${blockText}\n`;
+  } else {
+    next = `${blockText}\n`;
+  }
+  writeTextAtomic(filePath, next);
+  return { filePath, updated: next !== existing };
+}
+
+export function removeMarkedBlock(filePath, startMarker, endMarker) {
+  if (!fs.existsSync(filePath)) return { filePath, removed: false };
+  const existing = fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, "");
+  const re = new RegExp(`\\n*${escapeRegExp(startMarker)}[\\s\\S]*?${escapeRegExp(endMarker)}\\n*`, "m");
+  if (!re.test(existing)) return { filePath, removed: false };
+  const cleaned = existing.replace(re, "\n\n").replace(/^\n+/, "").replace(/\n{3,}/g, "\n\n");
+  if (!cleaned.trim()) {
+    fs.rmSync(filePath, { force: true });
+  } else {
+    writeTextAtomic(filePath, `${cleaned.trimEnd()}\n`);
+  }
+  return { filePath, removed: true };
+}
+
+function isTruegroundHookCmd(h, cleanLegacy = false) {
+  if (typeof h?.command !== "string") return false;
+  if (/trueground[\\/]bin[\\/]trueground\.mjs["']?\s+hook\b/i.test(h.command)) return true;
+  if (/\btrueground\s+hook\s+(user-prompt|stop)\b/i.test(h.command)) return true;
+  if (cleanLegacy && /steelman(?:-v3)?[\\/]bin[\\/]steelman\.mjs["']?\s+hook\b/i.test(h.command)) return true;
+  return false;
+}
+
+function stripTruegroundFromHookList(list, cleanLegacy = false) {
+  let removed = false;
+  const out = [];
+  for (const entry of Array.isArray(list) ? list : []) {
+    if (!entry || !Array.isArray(entry.hooks)) {
+      out.push(entry);
+      continue;
+    }
+    const kept = entry.hooks.filter((h) => !isTruegroundHookCmd(h, cleanLegacy));
+    if (kept.length !== entry.hooks.length) removed = true;
+    if (kept.length > 0) out.push({ ...entry, hooks: kept });
+  }
+  return { list: out, removed };
+}
+
+function mergeJsonMcpServer(filePath, serverKey, serverConfig, rootKey = "mcpServers") {
+  const doc = fs.existsSync(filePath) ? (readRawJsonFile(filePath) || {}) : {};
+  if (!doc[rootKey] || typeof doc[rootKey] !== "object") doc[rootKey] = {};
+  doc[rootKey][serverKey] = serverConfig;
+  writeJsonAtomic(filePath, doc);
+  return { filePath, key: `${rootKey}.${serverKey}` };
+}
+
+function removeJsonMcpServer(filePath, serverKey, rootKey = "mcpServers") {
+  if (!fs.existsSync(filePath)) return { filePath, removed: false };
+  const doc = readRawJsonFile(filePath);
+  if (!doc || !doc[rootKey] || typeof doc[rootKey] !== "object" || !(serverKey in doc[rootKey])) {
+    return { filePath, removed: false };
+  }
+  delete doc[rootKey][serverKey];
+  writeJsonAtomic(filePath, doc);
+  return { filePath, removed: true };
+}
+
+function buildMcpArgs(cliPath, scope, stateDir) {
+  const normCli = path.resolve(cliPath).replace(/\\/g, "/");
+  const args = [normCli, "mcp"];
+  if (scope === "local" && stateDir) {
+    args.push("--state", path.resolve(stateDir).replace(/\\/g, "/"));
+  }
+  return args;
+}
+
+function buildCodexTomlBlock(cliPath, scope, stateDir) {
+  const args = buildMcpArgs(cliPath, scope, stateDir);
+  const argsToml = args.map((a) => JSON.stringify(a)).join(", ");
+  return [
+    TOML_START,
+    "[mcp_servers.trueground]",
+    'command = "node"',
+    `args = [${argsToml}]`,
+    TOML_END
+  ].join("\n");
+}
+
+export function recommendModels(providers, primaryHost = "claude") {
+  const has = (p) => Boolean(providers?.[p]?.available);
+  if (primaryHost === "codex") {
+    if (has("claude") && has("codex")) {
+      return {
+        reviewer: { provider: "claude", model: null, reasoning_effort: "high" },
+        verifier: { provider: "codex", model: "gpt-6.3-astra", reasoning_effort: "medium", enabled: true },
+        note: "Cross-model pair: Claude reviews Codex work, Codex verifies material findings."
+      };
+    }
+    if (has("gemini") && has("codex")) {
+      return {
+        reviewer: { provider: "gemini", model: null, reasoning_effort: null },
+        verifier: { provider: "codex", model: "gpt-6.3-astra", reasoning_effort: "medium", enabled: true },
+        note: "Cross-model pair: Gemini reviews Codex work, Codex verifies."
+      };
+    }
+  }
+  if (has("codex") && has("claude")) {
+    return {
+      reviewer: { provider: "codex", model: "gpt-6.3-astra", reasoning_effort: "medium" },
+      verifier: { provider: "claude", model: null, reasoning_effort: null, enabled: true },
+      note: "Cross-model pair: Codex Astra reviews work in read-only sandbox, Claude independently verifies."
+    };
+  }
+  if (has("claude") && has("gemini")) {
+    return {
+      reviewer: { provider: "gemini", model: null, reasoning_effort: null },
+      verifier: { provider: "claude", model: null, reasoning_effort: null, enabled: true },
+      note: "Cross-model pair: Gemini reviews in read-only plan mode, Claude verifies."
+    };
+  }
+  if (has("claude")) {
+    return {
+      reviewer: { provider: "claude", model: null, reasoning_effort: "high" },
+      verifier: { provider: "claude", model: null, reasoning_effort: "medium", enabled: true },
+      note: "Single-provider isolated mode: Claude reviews in an isolated blind + read-only subprocess. Add codex or gemini anytime for cross-model review."
+    };
+  }
+  if (has("codex")) {
+    return {
+      reviewer: { provider: "codex", model: "gpt-6.3-astra", reasoning_effort: "medium" },
+      verifier: { provider: "codex", model: "gpt-6.3-astra", reasoning_effort: "low", enabled: true },
+      note: "Single-provider isolated mode: Codex reviews in an isolated blind + read-only sandbox. Add claude or gemini anytime for cross-model review."
+    };
+  }
+  if (has("gemini")) {
+    return {
+      reviewer: { provider: "gemini", model: null, reasoning_effort: null },
+      verifier: { provider: "gemini", model: null, reasoning_effort: null, enabled: true },
+      note: "Single-provider isolated mode: Gemini reviews in read-only plan mode."
+    };
+  }
+  if (has("opencode")) {
+    return {
+      reviewer: { provider: "opencode", model: null, reasoning_effort: null },
+      verifier: { provider: "opencode", model: null, reasoning_effort: null, enabled: true },
+      note: "Single-provider isolated mode via OpenCode."
+    };
+  }
+  if (has("openai-compatible")) {
+    return {
+      reviewer: { provider: "openai-compatible", model: "gpt-5.4", reasoning_effort: null },
+      verifier: { provider: "openai-compatible", model: "gpt-5.4", reasoning_effort: null, enabled: true },
+      note: "API mode via OPENAI_API_KEY / OPENROUTER_API_KEY."
+    };
+  }
+  return {
+    reviewer: { provider: "claude", model: null, reasoning_effort: "high" },
+    verifier: { provider: "none", model: null, reasoning_effort: null, enabled: false },
+    note: "No provider CLI or API key detected yet. Install claude, codex, gemini, or set OPENAI_API_KEY."
+  };
+}
+
+export function detectEnvironment({ cwd = process.cwd(), homeDir = os.homedir(), providersOverride = null } = {}) {
+  const providers = providersOverride || detectProviders();
+  const { root, localStateDir } = findWorkspaceRoot(cwd);
+  const globalDir = homeDir === os.homedir() ? defaultGlobalStateDir() : path.join(homeDir, ".trueground");
+  const hosts = {
+    claude: {
+      detected: Boolean(providers.claude?.available || fs.existsSync(path.join(homeDir, ".claude"))),
+      supports_hooks: true,
+      global_files: [path.join(homeDir, ".claude", "settings.json"), path.join(homeDir, ".claude.json")],
+      local_files: [path.join(root, ".claude", "settings.local.json"), path.join(root, ".mcp.json")]
+    },
+    codex: {
+      detected: Boolean(providers.codex?.available || fs.existsSync(path.join(homeDir, ".codex"))),
+      supports_hooks: false,
+      global_files: [path.join(homeDir, ".codex", "config.toml"), path.join(homeDir, ".codex", "AGENTS.md")],
+      local_files: [path.join(root, ".codex", "config.toml"), path.join(root, "AGENTS.md")]
+    },
+    gemini: {
+      detected: Boolean(providers.gemini?.available || fs.existsSync(path.join(homeDir, ".gemini", "settings.json"))),
+      supports_hooks: false,
+      global_files: [path.join(homeDir, ".gemini", "settings.json"), path.join(homeDir, ".gemini", "GEMINI.md")],
+      local_files: [path.join(root, ".gemini", "settings.json"), path.join(root, "GEMINI.md")]
+    },
+    cursor: {
+      detected: fs.existsSync(path.join(homeDir, ".cursor")),
+      supports_hooks: false,
+      global_files: [path.join(homeDir, ".cursor", "mcp.json")],
+      local_files: [path.join(root, ".cursor", "mcp.json"), path.join(root, ".cursor", "rules", "trueground.mdc")]
+    },
+    antigravity: {
+      detected: fs.existsSync(path.join(homeDir, ".gemini", "antigravity")),
+      supports_hooks: false,
+      global_files: [path.join(homeDir, ".gemini", "antigravity", "mcp_config.json")],
+      local_files: [path.join(root, ".mcp.json"), path.join(root, "AGENTS.md")]
+    },
+    opencode: {
+      detected: Boolean(providers.opencode?.available || fs.existsSync(path.join(homeDir, ".config", "opencode"))),
+      supports_hooks: false,
+      global_files: [path.join(homeDir, ".config", "opencode", "opencode.json")],
+      local_files: [path.join(root, "opencode.json"), path.join(root, "AGENTS.md")]
+    },
+    copilot: {
+      detected: fs.existsSync(path.join(root, ".github")),
+      supports_hooks: false,
+      global_files: [],
+      local_files: [path.join(root, ".copilot", "mcp-config.json"), path.join(root, ".github", "copilot-instructions.md")]
+    }
+  };
+
+  const detectedHosts = Object.entries(hosts).filter(([, v]) => v.detected).map(([k]) => k);
+  const primaryHost = detectedHosts.includes("claude") ? "claude" : (detectedHosts[0] || "claude");
+  const recommendedModels = recommendModels(providers, primaryHost);
+  const recommendedMode = detectedHosts.includes("claude") ? "hooks+mcp" : "prompt+mcp";
+  const revModelFlag = recommendedModels.reviewer.model ? ` --model ${recommendedModels.reviewer.model}` : "";
+  const revEffortFlag = recommendedModels.reviewer.reasoning_effort ? ` --effort ${recommendedModels.reviewer.reasoning_effort}` : "";
+  const verFlag = recommendedModels.verifier.enabled
+    ? ` --verifier ${recommendedModels.verifier.provider}${recommendedModels.verifier.model ? ` --verifier-model ${recommendedModels.verifier.model}` : ""}`
+    : " --no-verifier";
+
+  return {
+    node: process.version,
+    platform: process.platform,
+    cwd: path.resolve(cwd),
+    workspace_root: root,
+    global_state_dir: globalDir,
+    global_configured: fs.existsSync(path.join(globalDir, "config.json")),
+    local_state_dir: localStateDir,
+    local_configured: Boolean(localStateDir),
+    providers,
+    hosts,
+    detected_hosts: detectedHosts,
+    recommended: {
+      scope: "global",
+      mode: recommendedMode,
+      hosts: detectedHosts.length > 0 ? [primaryHost] : ["claude"],
+      reviewer: recommendedModels.reviewer,
+      verifier: recommendedModels.verifier,
+      note: recommendedModels.note,
+      command: `trueground setup --non-interactive --scope global --mode ${recommendedMode} --host ${primaryHost} --reviewer ${recommendedModels.reviewer.provider}${revModelFlag}${revEffortFlag}${verFlag}`
+    }
+  };
+}
+
+export function installHost({
+  host,
+  scope = "global",
+  mode = "hooks+mcp",
+  cliPath,
+  stateDir,
+  cwd = process.cwd(),
+  homeDir = os.homedir(),
+  cleanLegacy = false
+}) {
+  if (!SUPPORTED_HOSTS.includes(host)) {
+    throw new TruegroundError("INVALID_HOST", `Unsupported host "${host}". Supported: ${SUPPORTED_HOSTS.join(", ")}.`, 2);
+  }
+  if (!VALID_SCOPES.has(scope)) throw new TruegroundError("INVALID_SCOPE", `Invalid scope "${scope}".`, 2);
+  if (!VALID_MODES.has(mode)) throw new TruegroundError("INVALID_MODE", `Invalid mode "${mode}".`, 2);
+
+  const normCli = path.resolve(cliPath).replace(/\\/g, "/");
+  const workspaceRoot = findWorkspaceRoot(cwd).root;
+  const mcpArgs = buildMcpArgs(cliPath, scope, stateDir);
+  const mcpEntry = { command: "node", args: mcpArgs };
+  const changes = [];
+  const warnings = [];
+
+  if (host === "claude") {
+    const settingsPath =
+      scope === "global"
+        ? path.join(homeDir, ".claude", "settings.json")
+        : path.join(workspaceRoot, ".claude", "settings.local.json");
+    const mcpPath =
+      scope === "global"
+        ? path.join(homeDir, ".claude.json")
+        : path.join(workspaceRoot, ".mcp.json");
+    const promptPath =
+      scope === "global"
+        ? path.join(homeDir, ".claude", "CLAUDE.md")
+        : path.join(workspaceRoot, "CLAUDE.md");
+
+    mergeJsonMcpServer(mcpPath, "trueground", mcpEntry, "mcpServers");
+    changes.push({ kind: "mcp", file: mcpPath });
+
+    if (mode === "hooks+mcp") {
+      const settings = fs.existsSync(settingsPath) ? (readRawJsonFile(settingsPath) || {}) : {};
+      if (!settings.hooks || typeof settings.hooks !== "object") settings.hooks = {};
+      const stateFlag = scope === "local" ? ` --state "${path.resolve(stateDir).replace(/\\/g, "/")}"` : "";
+      const upCmd = `node "${normCli}" hook user-prompt${stateFlag}`;
+      const stopCmd = `node "${normCli}" hook stop${stateFlag}`;
+
+      const upList = stripTruegroundFromHookList(settings.hooks.UserPromptSubmit, cleanLegacy).list;
+      upList.push({ hooks: [{ type: "command", command: upCmd, timeout: 10 }] });
+      settings.hooks.UserPromptSubmit = upList;
+
+      const stopList = stripTruegroundFromHookList(settings.hooks.Stop, cleanLegacy).list;
+      stopList.push({ hooks: [{ type: "command", command: stopCmd, timeout: 300 }] });
+      settings.hooks.Stop = stopList;
+
+      writeJsonAtomic(settingsPath, settings);
+      changes.push({ kind: "hooks", file: settingsPath, commands: { UserPromptSubmit: upCmd, Stop: stopCmd } });
+    } else if (mode === "prompt+mcp") {
+      upsertMarkedBlock(promptPath, PROMPT_START, PROMPT_END, buildPromptBlock());
+      changes.push({ kind: "prompt", file: promptPath });
+    }
+    return { host, scope, mode, changes, warnings };
+  }
+
+  // Non-hook hosts gracefully downgrade hooks+mcp to prompt+mcp with an honest note.
+  const effectiveMode = mode === "hooks+mcp" && !HOOK_CAPABLE_HOSTS.has(host) ? "prompt+mcp" : mode;
+  if (effectiveMode !== mode) {
+    warnings.push(`Host "${host}" does not support native Stop hooks; configured using prompt+mcp instead.`);
+  }
+
+  if (host === "codex") {
+    const tomlPath =
+      scope === "global"
+        ? path.join(homeDir, ".codex", "config.toml")
+        : path.join(workspaceRoot, ".codex", "config.toml");
+    const promptPath =
+      scope === "global"
+        ? path.join(homeDir, ".codex", "AGENTS.md")
+        : path.join(workspaceRoot, "AGENTS.md");
+    upsertMarkedBlock(tomlPath, TOML_START, TOML_END, buildCodexTomlBlock(cliPath, scope, stateDir));
+    changes.push({ kind: "mcp", file: tomlPath });
+    if (effectiveMode === "prompt+mcp") {
+      upsertMarkedBlock(promptPath, PROMPT_START, PROMPT_END, buildPromptBlock());
+      changes.push({ kind: "prompt", file: promptPath });
+    }
+  } else if (host === "gemini") {
+    const settingsPath =
+      scope === "global"
+        ? path.join(homeDir, ".gemini", "settings.json")
+        : path.join(workspaceRoot, ".gemini", "settings.json");
+    const promptPath =
+      scope === "global"
+        ? path.join(homeDir, ".gemini", "GEMINI.md")
+        : path.join(workspaceRoot, "GEMINI.md");
+    mergeJsonMcpServer(settingsPath, "trueground", mcpEntry, "mcpServers");
+    changes.push({ kind: "mcp", file: settingsPath });
+    if (effectiveMode === "prompt+mcp") {
+      upsertMarkedBlock(promptPath, PROMPT_START, PROMPT_END, buildPromptBlock());
+      changes.push({ kind: "prompt", file: promptPath });
+    }
+  } else if (host === "cursor") {
+    const mcpPath =
+      scope === "global"
+        ? path.join(homeDir, ".cursor", "mcp.json")
+        : path.join(workspaceRoot, ".cursor", "mcp.json");
+    mergeJsonMcpServer(mcpPath, "trueground", mcpEntry, "mcpServers");
+    changes.push({ kind: "mcp", file: mcpPath });
+    if (effectiveMode === "prompt+mcp") {
+      if (scope === "local") {
+        const rulePath = path.join(workspaceRoot, ".cursor", "rules", "trueground.mdc");
+        const ruleContent = [
+          "---",
+          "description: Independent oversight and ground-truth checks via Trueground MCP",
+          "alwaysApply: true",
+          "---",
+          "",
+          buildPromptBlock()
+        ].join("\n");
+        writeTextAtomic(rulePath, `${ruleContent}\n`);
+        changes.push({ kind: "prompt", file: rulePath });
+      } else {
+        warnings.push("Cursor global rules are configured inside Cursor settings; MCP server was added globally.");
+      }
+    }
+  } else if (host === "antigravity") {
+    const mcpPath =
+      scope === "global"
+        ? path.join(homeDir, ".gemini", "antigravity", "mcp_config.json")
+        : path.join(workspaceRoot, ".mcp.json");
+    mergeJsonMcpServer(mcpPath, "trueground", mcpEntry, "mcpServers");
+    changes.push({ kind: "mcp", file: mcpPath });
+    if (effectiveMode === "prompt+mcp" && scope === "local") {
+      const promptPath = path.join(workspaceRoot, "AGENTS.md");
+      upsertMarkedBlock(promptPath, PROMPT_START, PROMPT_END, buildPromptBlock());
+      changes.push({ kind: "prompt", file: promptPath });
+    }
+  } else if (host === "opencode") {
+    const cfgPath =
+      scope === "global"
+        ? path.join(homeDir, ".config", "opencode", "opencode.json")
+        : path.join(workspaceRoot, "opencode.json");
+    const promptPath =
+      scope === "global"
+        ? path.join(homeDir, ".config", "opencode", "AGENTS.md")
+        : path.join(workspaceRoot, "AGENTS.md");
+    mergeJsonMcpServer(cfgPath, "trueground", { type: "local", command: ["node", ...mcpArgs], enabled: true }, "mcp");
+    changes.push({ kind: "mcp", file: cfgPath });
+    if (effectiveMode === "prompt+mcp") {
+      upsertMarkedBlock(promptPath, PROMPT_START, PROMPT_END, buildPromptBlock());
+      changes.push({ kind: "prompt", file: promptPath });
+    }
+  } else if (host === "copilot") {
+    const mcpPath = path.join(workspaceRoot, ".copilot", "mcp-config.json");
+    const promptPath = path.join(workspaceRoot, ".github", "copilot-instructions.md");
+    mergeJsonMcpServer(mcpPath, "trueground", mcpEntry, "mcpServers");
+    changes.push({ kind: "mcp", file: mcpPath });
+    if (effectiveMode === "prompt+mcp") {
+      upsertMarkedBlock(promptPath, PROMPT_START, PROMPT_END, buildPromptBlock());
+      changes.push({ kind: "prompt", file: promptPath });
+    }
+    if (scope === "global") {
+      warnings.push("Copilot CLI configuration is repository-local; wrote config in current workspace.");
+    }
+  }
+
+  return { host, scope, mode: effectiveMode, changes, warnings };
+}
+
+export function uninstallHost({
+  host,
+  scope = "global",
+  cwd = process.cwd(),
+  homeDir = os.homedir(),
+  cleanLegacy = false
+}) {
+  if (!SUPPORTED_HOSTS.includes(host)) {
+    throw new TruegroundError("INVALID_HOST", `Unsupported host "${host}".`, 2);
+  }
+  const workspaceRoot = findWorkspaceRoot(cwd).root;
+  const removed = [];
+
+  if (host === "claude") {
+    const settingsPath =
+      scope === "global"
+        ? path.join(homeDir, ".claude", "settings.json")
+        : path.join(workspaceRoot, ".claude", "settings.local.json");
+    const mcpPath =
+      scope === "global"
+        ? path.join(homeDir, ".claude.json")
+        : path.join(workspaceRoot, ".mcp.json");
+    const promptPath =
+      scope === "global"
+        ? path.join(homeDir, ".claude", "CLAUDE.md")
+        : path.join(workspaceRoot, "CLAUDE.md");
+
+    if (fs.existsSync(settingsPath)) {
+      const settings = readRawJsonFile(settingsPath) || {};
+      if (settings.hooks && typeof settings.hooks === "object") {
+        let changed = false;
+        for (const key of ["UserPromptSubmit", "Stop"]) {
+          if (!Array.isArray(settings.hooks[key])) continue;
+          const res = stripTruegroundFromHookList(settings.hooks[key], cleanLegacy);
+          if (res.removed) changed = true;
+          if (res.list.length === 0) delete settings.hooks[key];
+          else settings.hooks[key] = res.list;
+        }
+        if (changed) {
+          writeJsonAtomic(settingsPath, settings);
+          removed.push({ kind: "hooks", file: settingsPath });
+        }
+      }
+    }
+    if (removeJsonMcpServer(mcpPath, "trueground", "mcpServers").removed) {
+      removed.push({ kind: "mcp", file: mcpPath });
+    }
+    if (removeMarkedBlock(promptPath, PROMPT_START, PROMPT_END).removed) {
+      removed.push({ kind: "prompt", file: promptPath });
+    }
+  } else if (host === "codex") {
+    const tomlPath = scope === "global" ? path.join(homeDir, ".codex", "config.toml") : path.join(workspaceRoot, ".codex", "config.toml");
+    const promptPath = scope === "global" ? path.join(homeDir, ".codex", "AGENTS.md") : path.join(workspaceRoot, "AGENTS.md");
+    if (removeMarkedBlock(tomlPath, TOML_START, TOML_END).removed) removed.push({ kind: "mcp", file: tomlPath });
+    if (removeMarkedBlock(promptPath, PROMPT_START, PROMPT_END).removed) removed.push({ kind: "prompt", file: promptPath });
+  } else if (host === "gemini") {
+    const settingsPath = scope === "global" ? path.join(homeDir, ".gemini", "settings.json") : path.join(workspaceRoot, ".gemini", "settings.json");
+    const promptPath = scope === "global" ? path.join(homeDir, ".gemini", "GEMINI.md") : path.join(workspaceRoot, "GEMINI.md");
+    if (removeJsonMcpServer(settingsPath, "trueground", "mcpServers").removed) removed.push({ kind: "mcp", file: settingsPath });
+    if (removeMarkedBlock(promptPath, PROMPT_START, PROMPT_END).removed) removed.push({ kind: "prompt", file: promptPath });
+  } else if (host === "cursor") {
+    const mcpPath = scope === "global" ? path.join(homeDir, ".cursor", "mcp.json") : path.join(workspaceRoot, ".cursor", "mcp.json");
+    if (removeJsonMcpServer(mcpPath, "trueground", "mcpServers").removed) removed.push({ kind: "mcp", file: mcpPath });
+    if (scope === "local") {
+      const rulePath = path.join(workspaceRoot, ".cursor", "rules", "trueground.mdc");
+      if (fs.existsSync(rulePath)) {
+        fs.rmSync(rulePath, { force: true });
+        removed.push({ kind: "prompt", file: rulePath });
+      }
+    }
+  } else if (host === "antigravity") {
+    const mcpPath = scope === "global" ? path.join(homeDir, ".gemini", "antigravity", "mcp_config.json") : path.join(workspaceRoot, ".mcp.json");
+    if (removeJsonMcpServer(mcpPath, "trueground", "mcpServers").removed) removed.push({ kind: "mcp", file: mcpPath });
+    if (scope === "local") {
+      const promptPath = path.join(workspaceRoot, "AGENTS.md");
+      if (removeMarkedBlock(promptPath, PROMPT_START, PROMPT_END).removed) removed.push({ kind: "prompt", file: promptPath });
+    }
+  } else if (host === "opencode") {
+    const cfgPath = scope === "global" ? path.join(homeDir, ".config", "opencode", "opencode.json") : path.join(workspaceRoot, "opencode.json");
+    const promptPath = scope === "global" ? path.join(homeDir, ".config", "opencode", "AGENTS.md") : path.join(workspaceRoot, "AGENTS.md");
+    if (removeJsonMcpServer(cfgPath, "trueground", "mcp").removed) removed.push({ kind: "mcp", file: cfgPath });
+    if (removeMarkedBlock(promptPath, PROMPT_START, PROMPT_END).removed) removed.push({ kind: "prompt", file: promptPath });
+  } else if (host === "copilot") {
+    const mcpPath = path.join(workspaceRoot, ".copilot", "mcp-config.json");
+    const promptPath = path.join(workspaceRoot, ".github", "copilot-instructions.md");
+    if (removeJsonMcpServer(mcpPath, "trueground", "mcpServers").removed) removed.push({ kind: "mcp", file: mcpPath });
+    if (removeMarkedBlock(promptPath, PROMPT_START, PROMPT_END).removed) removed.push({ kind: "prompt", file: promptPath });
+  }
+
+  return { host, scope, removed };
+}
+
+export function setupTrueground({
+  cliPath,
+  scope = "global",
+  mode = "hooks+mcp",
+  hosts = ["claude"],
+  cwd = process.cwd(),
+  homeDir = os.homedir(),
+  stateDir = null,
+  reviewer = {},
+  verifier = {},
+  evidenceDir = null,
+  allowAgentModelOverride = true,
+  cleanLegacy = false
+}) {
+  if (!VALID_SCOPES.has(scope)) throw new TruegroundError("INVALID_SCOPE", `Invalid scope "${scope}".`, 2);
+  if (!VALID_MODES.has(mode)) throw new TruegroundError("INVALID_MODE", `Invalid mode "${mode}".`, 2);
+
+  const workspaceRoot = findWorkspaceRoot(cwd).root;
+  const resolvedState =
+    stateDir
+      ? path.resolve(stateDir)
+      : scope === "local"
+        ? path.join(workspaceRoot, ".trueground")
+        : (homeDir === os.homedir() ? defaultGlobalStateDir() : path.join(homeDir, ".trueground"));
+
+  const cleanHosts = Array.from(new Set((Array.isArray(hosts) ? hosts : [hosts]).map((h) => String(h).trim().toLowerCase()).filter(Boolean)));
+  if (cleanHosts.length === 0) throw new TruegroundError("INVALID_HOST", "At least one host is required.", 2);
+
+  const savedCfg = saveConfig(resolvedState, (cur) => ({
+    ...cur,
+    default_workspace: scope === "local" ? workspaceRoot : cur.default_workspace,
+    evidence_dir: evidenceDir ? path.resolve(evidenceDir) : cur.evidence_dir,
+    reviewer: {
+      ...cur.reviewer,
+      ...(reviewer.provider ? { provider: reviewer.provider } : {}),
+      ...(reviewer.model !== undefined ? { model: reviewer.model } : {}),
+      ...(reviewer.reasoning_effort !== undefined ? { reasoning_effort: reviewer.reasoning_effort } : {}),
+      ...(reviewer.web !== undefined ? { web: Boolean(reviewer.web) } : {}),
+      ...(reviewer.base_url !== undefined ? { base_url: reviewer.base_url } : {}),
+      ...(reviewer.api_key_env !== undefined ? { api_key_env: reviewer.api_key_env } : {})
+    },
+    verifier: {
+      ...cur.verifier,
+      ...(verifier.provider ? { provider: verifier.provider } : {}),
+      ...(verifier.model !== undefined ? { model: verifier.model } : {}),
+      ...(verifier.reasoning_effort !== undefined ? { reasoning_effort: verifier.reasoning_effort } : {}),
+      ...(verifier.enabled !== undefined ? { enabled: Boolean(verifier.enabled) } : {})
+    },
+    policy: {
+      ...cur.policy,
+      allow_agent_model_override: Boolean(allowAgentModelOverride)
+    },
+    setup: {
+      scope,
+      mode,
+      hosts: Array.from(new Set([...(cur.setup?.hosts || []), ...cleanHosts]))
+    }
+  }));
+
+  const results = cleanHosts.map((host) =>
+    installHost({ host, scope, mode, cliPath, stateDir: resolvedState, cwd: workspaceRoot, homeDir, cleanLegacy })
+  );
+
+  return {
+    scope,
+    mode,
+    state_dir: resolvedState,
+    config_path: path.join(resolvedState, "config.json"),
+    config: savedCfg,
+    hosts: results
+  };
+}
+
+export function uninstallTrueground({
+  scope = "global",
+  hosts = null,
+  cwd = process.cwd(),
+  homeDir = os.homedir(),
+  stateDir = null,
+  cleanLegacy = false
+} = {}) {
+  const workspaceRoot = findWorkspaceRoot(cwd).root;
+  const resolvedState =
+    stateDir
+      ? path.resolve(stateDir)
+      : scope === "local"
+        ? path.join(workspaceRoot, ".trueground")
+        : (homeDir === os.homedir() ? defaultGlobalStateDir() : path.join(homeDir, ".trueground"));
+
+  let targetHosts = Array.isArray(hosts) && hosts.length > 0 ? hosts : null;
+  if (!targetHosts) {
+    try {
+      const cfg = loadConfig(resolvedState, { layered: false, includeEnv: false });
+      if (Array.isArray(cfg.setup?.hosts) && cfg.setup.hosts.length > 0) {
+        targetHosts = cfg.setup.hosts;
+      }
+    } catch {
+      // Fall back to all supported hosts.
+    }
+  }
+  if (!targetHosts || targetHosts.length === 0) targetHosts = [...SUPPORTED_HOSTS];
+
+  const results = targetHosts.map((host) => uninstallHost({ host, scope, cwd: workspaceRoot, homeDir, cleanLegacy }));
+  return { scope, state_dir: resolvedState, hosts: results };
+}

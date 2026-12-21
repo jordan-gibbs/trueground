@@ -1,0 +1,6 @@
+.trueground/
+.trueground-ignore
+node_modules/
+.DS_Store
+*.log
+*.tmp
