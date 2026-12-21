@@ -24,11 +24,11 @@ Skip `trueground_review` for trivial edits, typo fixes, formatting, or simple fi
    - `exploring`: early brainstorming (non-factual preference flags are deferred; factual errors still surface).
    - `deciding`: choosing an architecture, dependency, or plan.
    - `committing`: about to ship, merge, publish, or claim completion (triggers Pass 3 independent verification).
-4. Optional model selection: if the user asks for a specific reviewer (for example, Codex Astra or Claude Opus) and owner policy allows overrides, pass `reviewer_provider`, `reviewer_model`, `reviewer_effort`, `verifier_provider`, or `verifier_model`.
+4. Optional per-review model selection: call `trueground_status` (or `trueground models --json`) to inspect usable models on this machine. When owner policy allows overrides, pass `reviewer_provider`, `reviewer_model`, `reviewer_effort`, `verifier_provider`, or `verifier_model` (supports `codex`, `claude`, `gemini`, `opencode`, `copilot`, `cursor-agent`, `amp`, `cline`, `pi`, and `openai-compatible`).
 
 ## Epistemic Tools
 
-- `trueground_status`: read active owner goals, open alerts, failed checks, living decisions needing reconsideration, and active model configuration.
+- `trueground_status`: read active owner goals, open alerts, failed checks, living decisions needing reconsideration, active model config, and cached hydrated providers.
 - `trueground_ontology`: inspect active axioms, obsolete premises, hypotheses, decisions, checks, and saved research notes.
 - `trueground_hypothesis`: pre-register risky assumptions with explicit `confirm_if` and `falsify_if` criteria before running experiments.
 - `trueground_decide`: draft a living decision with `premise_ids` and `would_reconsider_if`. Only the owner can approve decisions or mutate project intent.

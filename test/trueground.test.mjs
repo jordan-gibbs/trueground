@@ -10,10 +10,20 @@ import {
   detectEnvironment,
   installHost,
   recommendModels,
+  resolveInvocationSpec,
   setupTrueground,
   uninstallHost,
   uninstallTrueground
 } from "../src/adapters.mjs";
+import {
+  CATALOG_DATE,
+  hydrateModelCatalog,
+  parseCodexModelsCache,
+  parseCursorModelsOutput,
+  parseGeminiListModelsOutput,
+  parseOpencodeModelsOutput,
+  parsePiListModelsOutput
+} from "../src/catalog.mjs";
 import { getConfigPath, loadConfig, resetConfig, saveConfig, setConfigKey } from "../src/config.mjs";
 import {
   evaluateStopSignificance,
@@ -651,6 +661,161 @@ test("8. Owner Console UI CSRF protection + CLI detect/setup/doctor --smoke end-
     const docRun = spawnSync(process.execPath, [CLI_PATH, "doctor", "--state", stateDir, "--smoke", "--json"], { encoding: "utf8" });
     const doc = JSON.parse(docRun.stdout);
     assert.equal(doc.smoke.ok, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("9. December 2026 model catalog parsers, live hydration cache, and CLI models command", () => {
+  const tmp = makeTmpDir();
+  const fakeHome = path.join(tmp, "home");
+  const stateDir = path.join(tmp, ".trueground");
+  fs.mkdirSync(path.join(fakeHome, ".codex"), { recursive: true });
+  fs.writeFileSync(
+    path.join(fakeHome, ".codex", "models_cache.json"),
+    JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }, { slug: "gpt-6.2-sol" }, { slug: "text-embedding-3" }] }),
+    "utf8"
+  );
+
+  try {
+    assert.deepEqual(parseCodexModelsCache(fakeHome), ["gpt-6.3-astra", "gpt-6.2-sol"]);
+
+    const gemParsed = parseGeminiListModelsOutput([
+      "Security Warning: Skipping system settings",
+      "Available Gemini Models:",
+      "",
+      "auto (Auto)",
+      "  Description: Router",
+      "gemini-4-carbon (gemini-4-carbon)",
+      "gemini-3.5-flash (gemini-3.5-flash)"
+    ].join("\n"));
+    assert.deepEqual(gemParsed, ["auto", "gemini-4-carbon", "gemini-3.5-flash"]);
+
+    const ocParsed = parseOpencodeModelsOutput("google/gemini-4-neon\ngoogle/gemini-embedding-2\nopencode/deepseek-v4.1-flash-free\n");
+    assert.deepEqual(ocParsed, ["google/gemini-4-neon", "opencode/deepseek-v4.1-flash-free"]);
+
+    assert.deepEqual(parsePiListModelsOutput("No models available. Use /login"), { authenticated: false, models: [] });
+    assert.deepEqual(parsePiListModelsOutput("anthropic/claude-opus-5-6\nopenai/gpt-6.3-astra\n"), {
+      authenticated: true,
+      models: ["anthropic/claude-opus-5-6", "openai/gpt-6.3-astra"]
+    });
+
+    assert.deepEqual(parseCursorModelsOutput("Available models:\n- claude-opus-5-6 (default)\n- gpt-6.3-astra\n"), [
+      "claude-opus-5-6",
+      "gpt-6.3-astra"
+    ]);
+
+    let probeCalls = 0;
+    const execProbe = (exe, args) => {
+      probeCalls += 1;
+      if (args.includes("--list-models") && exe.includes("gemini")) {
+        return { status: 0, stdout: "auto (Auto)\ngemini-4-neon (gemini-4-neon)\n", stderr: "" };
+      }
+      if (args.includes("models") && exe.includes("opencode")) {
+        return { status: 0, stdout: "anthropic/claude-opus-5-6\ngoogle/gemini-4-carbon\n", stderr: "" };
+      }
+      return { status: 0, stdout: "No models available. Use /login\n", stderr: "" };
+    };
+    const resolveEntry = (p) => ({ executable: `${p}-cli`, prefixArgs: [] });
+
+    const cat1 = hydrateModelCatalog({
+      stateDir,
+      homeDir: fakeHome,
+      providers: {
+        codex: { available: true, version: "0.177.4" },
+        gemini: { available: true, version: "0.71.1" },
+        opencode: { available: true, version: "1.2.10" },
+        pi: { available: true, version: "1.0.0" }
+      },
+      execProbe,
+      resolveEntry
+    });
+    assert.equal(cat1.catalog_date, CATALOG_DATE);
+    assert.equal(cat1.from_cache, false);
+    assert.equal(cat1.providers.codex.source, "live_codex_cache");
+    assert.equal(cat1.providers.gemini.source, "live_cli");
+    assert.equal(cat1.providers.opencode.source, "live_cli");
+    assert.equal(cat1.providers.pi.authenticated, false);
+    const firstCalls = probeCalls;
+
+    // Second call uses 24h cache (0 probes).
+    const cat2 = hydrateModelCatalog({ stateDir, homeDir: fakeHome, providers: {}, execProbe, resolveEntry });
+    assert.equal(cat2.from_cache, true);
+    assert.equal(probeCalls, firstCalls);
+
+    // CLI models --provider claude --json works end-to-end.
+    const cliMod = spawnSync(process.execPath, [CLI_PATH, "models", "--state", stateDir, "--provider", "claude", "--json"], { encoding: "utf8" });
+    assert.equal(cliMod.status, 0);
+    const parsedMod = JSON.parse(cliMod.stdout);
+    assert.ok(parsedMod.providers.claude.models.some((m) => m.id === "claude-opus-5-6"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("10. Expanded Dec 2026 hosts (copilot global, amp, cline, pi) + ephemeral npx invocation guard", () => {
+  const tmp = makeTmpDir();
+  const fakeHome = path.join(tmp, "home");
+  const fakeRepo = path.join(tmp, "repo");
+  fs.mkdirSync(path.join(fakeRepo, ".git"), { recursive: true });
+  try {
+    assert.equal(SUPPORTED_HOSTS.includes("amp"), true);
+    assert.equal(SUPPORTED_HOSTS.includes("cline"), true);
+    assert.equal(SUPPORTED_HOSTS.includes("pi"), true);
+
+    // Ephemeral _npx path must never be hardcoded directly as node "<_npx/...>".
+    const eph = resolveInvocationSpec("/tmp/cache/_npx/abc123/node_modules/trueground/bin/trueground.mjs");
+    assert.ok(!eph.hookPrefix.includes("_npx"));
+    assert.ok(eph.command === "trueground" || eph.command === "npx");
+
+    // Permanent path keeps node "<resolved>".
+    const perm = resolveInvocationSpec(CLI_PATH);
+    assert.equal(perm.ephemeral, false);
+    assert.equal(perm.command, "node");
+
+    // Global install across copilot, amp, cline, pi!
+    const gRes = setupTrueground({
+      cliPath: CLI_PATH,
+      scope: "global",
+      mode: "prompt+mcp",
+      hosts: ["copilot", "amp", "cline", "pi"],
+      cwd: fakeRepo,
+      homeDir: fakeHome,
+      reviewer: { provider: "amp", model: "deep" },
+      verifier: { provider: "cline", model: "claude-sonnet-5-6", enabled: true }
+    });
+    assert.equal(gRes.hosts.length, 4);
+    assert.ok(fs.existsSync(path.join(fakeHome, ".copilot", "mcp-config.json")));
+    const ampCfg = JSON.parse(fs.readFileSync(path.join(fakeHome, ".config", "amp", "settings.json"), "utf8"));
+    assert.ok(ampCfg["amp.mcpServers"].trueground);
+    const clineCfg = JSON.parse(fs.readFileSync(path.join(fakeHome, ".cline", "data", "settings", "cline_mcp_settings.json"), "utf8"));
+    assert.ok(clineCfg.mcpServers.trueground);
+    assert.ok(fs.readFileSync(path.join(fakeHome, ".pi", "agent", "AGENTS.md"), "utf8").includes("trueground review"));
+
+    // Local install for amp + cline!
+    setupTrueground({
+      cliPath: CLI_PATH,
+      scope: "local",
+      mode: "prompt+mcp",
+      hosts: ["amp", "cline"],
+      cwd: fakeRepo,
+      homeDir: fakeHome,
+      reviewer: { provider: "pi", model: "anthropic/claude-opus-5-6" },
+      verifier: { provider: "none", enabled: false }
+    });
+    assert.ok(fs.existsSync(path.join(fakeRepo, ".amp", "settings.json")));
+    assert.ok(fs.existsSync(path.join(fakeRepo, ".clinerules", "trueground.md")));
+
+    // Clean uninstall removes every single one cleanly!
+    uninstallTrueground({ scope: "global", hosts: ["copilot", "amp", "cline", "pi"], cwd: fakeRepo, homeDir: fakeHome });
+    uninstallTrueground({ scope: "local", hosts: ["amp", "cline"], cwd: fakeRepo, homeDir: fakeHome });
+
+    const ampAfter = JSON.parse(fs.readFileSync(path.join(fakeHome, ".config", "amp", "settings.json"), "utf8"));
+    assert.equal(ampAfter["amp.mcpServers"].trueground, undefined);
+    const clineAfter = JSON.parse(fs.readFileSync(path.join(fakeHome, ".cline", "data", "settings", "cline_mcp_settings.json"), "utf8"));
+    assert.equal(clineAfter.mcpServers.trueground, undefined);
+    assert.equal(fs.existsSync(path.join(fakeHome, ".pi", "agent", "AGENTS.md")), false);
+    assert.equal(fs.existsSync(path.join(fakeRepo, ".clinerules", "trueground.md")), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

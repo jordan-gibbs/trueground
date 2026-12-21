@@ -10,6 +10,7 @@ import {
   setupTrueground,
   uninstallTrueground
 } from "../src/adapters.mjs";
+import { hydrateModelCatalog } from "../src/catalog.mjs";
 import {
   getConfigPath,
   loadConfig,
@@ -29,7 +30,7 @@ import {
   upsertHypothesis
 } from "../src/ontology.mjs";
 import { runReview } from "../src/review.mjs";
-import { detectProviders } from "../src/runtime.mjs";
+import { detectProviders, resolveProviderEntrypoint } from "../src/runtime.mjs";
 import {
   TruegroundError,
   defaultGlobalStateDir,
@@ -45,7 +46,7 @@ import { startUiServer } from "../ui/server.mjs";
 const BOOL_FLAGS = new Set([
   "json", "web", "no-web", "live", "skip-blind", "skip-verifier", "no-verifier",
   "require-clear", "no-toast", "non-interactive", "clean-legacy", "smoke",
-  "no-agent-model-override", "help", "h"
+  "no-agent-model-override", "refresh", "all", "help", "h"
 ]);
 const REPEAT_FLAGS = new Set([
   "constraint", "premise", "alternative", "match", "scope-match", "exclude", "query", "exempt", "host"
@@ -123,7 +124,8 @@ function printHelp() {
     "Usage: trueground <command> [options]",
     "",
     "Onboarding & Configuration:",
-    "  detect      Detect installed agent CLIs, hosts, configs, and recommended setup (--json)",
+    "  detect      Detect installed agent CLIs, hosts, usable models, and recommended setup (--json)",
+    "  models      Hydrate and list usable December 2026 models per CLI/API provider (--refresh --all --provider <name> --json)",
     "  setup       Interactive or --non-interactive setup (global or local; hooks+mcp, prompt+mcp, or mcp)",
     "  config      Inspect or edit settings: config show | get <key> | set <key> <value> | reset",
     "  doctor      Verify Node, config, providers, and wired hosts (--smoke runs a quick self-check)",
@@ -194,10 +196,20 @@ async function runInteractiveSetup(env, cliPath, flags) {
     const defaultHosts = env.detected_hosts.length > 0 ? env.detected_hosts.join(",") : "claude";
     const hostInput = await ask(`Host agent(s) (${SUPPORTED_HOSTS.join(",")})`, flags.host ? String(flags.host) : defaultHosts);
     const mode = await ask("Integration mode (hooks+mcp, prompt+mcp, or mcp)", flags.mode || env.recommended.mode);
-    const revProvider = await ask("Reviewer provider (codex, claude, gemini, opencode, openai-compatible)", flags.reviewer || env.recommended.reviewer.provider);
-    const revModel = await ask("Reviewer model (blank for provider default)", flags.model || env.recommended.reviewer.model || "");
+    const revProvider = await ask(
+      "Reviewer provider (codex, claude, gemini, opencode, copilot, cursor-agent, amp, cline, pi, openai-compatible)",
+      flags.reviewer || env.recommended.reviewer.provider
+    );
+    const revSample = env.models?.[revProvider]?.models?.slice(0, 5)?.join(", ");
+    if (revSample) console.log(`  Usable ${revProvider} models: ${revSample}`);
+    const revModel = await ask("Reviewer model (blank for provider default)", flags.model || env.recommended.reviewer.model || env.models?.[revProvider]?.recommended || "");
     const revEffort = await ask("Reviewer effort (low, medium, high, or blank)", flags.effort || env.recommended.reviewer.reasoning_effort || "");
-    const verProvider = await ask("Pass 3 verifier provider (claude, codex, gemini, opencode, openai-compatible, or none)", flags.verifier || env.recommended.verifier.provider || "none");
+    const verProvider = await ask(
+      "Pass 3 verifier provider (claude, codex, gemini, opencode, copilot, cursor-agent, amp, cline, pi, openai-compatible, or none)",
+      flags.verifier || env.recommended.verifier.provider || "none"
+    );
+    const verSample = verProvider !== "none" ? env.models?.[verProvider]?.models?.slice(0, 5)?.join(", ") : null;
+    if (verSample) console.log(`  Usable ${verProvider} models: ${verSample}`);
     const verModel = verProvider !== "none"
       ? await ask("Verifier model (blank for provider default)", flags["verifier-model"] || env.recommended.verifier.model || "")
       : "";
@@ -280,8 +292,48 @@ async function main() {
       console.log(`Workspace root: ${env.workspace_root}`);
       console.log(`Providers: ${availProv}`);
       console.log(`Detected hosts: ${env.detected_hosts.join(", ") || "none"}`);
+      for (const [prov, info] of Object.entries(env.models || {})) {
+        console.log(`Models [${prov}] (${info.source}): ${info.models.slice(0, 6).join(", ")}`);
+      }
       console.log(`Recommendation: ${env.recommended.note}`);
       console.log(`Suggested setup: ${env.recommended.command}`);
+      console.log("Tip: run 'trueground models --refresh' to live-hydrate all usable CLI and API models.");
+    }
+    return;
+  }
+
+  if (command === "models") {
+    const targetState = resolveStateDir(flags, flags.scope || null);
+    const cfgForModels = loadConfig(targetState);
+    const providers = detectProviders();
+    const catalog = hydrateModelCatalog({
+      stateDir: targetState,
+      providers,
+      providerFilter: flags.provider || null,
+      refresh: Boolean(flags.refresh),
+      liveHttp: Boolean(flags.refresh || flags["base-url"] || cfgForModels.reviewer?.base_url),
+      baseUrl: flags["base-url"] || cfgForModels.reviewer?.base_url || null,
+      apiKeyEnv: flags["api-key-env"] || cfgForModels.reviewer?.api_key_env || null,
+      resolveEntry: resolveProviderEntrypoint
+    });
+    if (flags.json) {
+      console.log(JSON.stringify(catalog, null, 2));
+    } else {
+      console.log(`Trueground Model Catalog (${catalog.catalog_date}, hydrated=${catalog.hydrated_at}${catalog.from_cache ? ", cached" : ", fresh"})`);
+      const entries = Object.entries(catalog.providers).filter(([, v]) => flags.all || flags.provider || v.available);
+      if (entries.length === 0) {
+        console.log("No installed providers detected. Pass --all to view the full December 2026 baseline catalog.");
+      } else {
+        for (const [name, p] of entries) {
+          const status = p.available ? (p.authenticated === false ? "installed (login required)" : `ready${p.version ? ` ${p.version}` : ""}`) : "not installed";
+          console.log(`\n${name} | ${p.display_name} [${status}] | source=${p.source}`);
+          console.log(`  Recommended: ${p.recommended || "provider default"}${p.efforts.length ? ` | efforts: ${p.efforts.join(", ")}` : ""}`);
+          const shown = p.models.slice(0, 12).map((m) => (m.live ? `${m.id}*` : m.id)).join(", ");
+          console.log(`  Models (${p.total_models}): ${shown}${p.total_models > 12 ? ", ..." : ""}`);
+          if (!p.available) console.log(`  Install: ${p.install_hint}`);
+        }
+        console.log("\n(* = live-detected from local CLI/API; pass --refresh to re-probe or --all for all 10 providers)");
+      }
     }
     return;
   }

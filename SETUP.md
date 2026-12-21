@@ -1,47 +1,59 @@
 # Trueground Agent Onboarding Playbook
 
-If a user pointed you at this repository and asked you to set up Trueground, follow these exact steps. Keep human interaction to **one short confirmation** and leave the workspace clean.
+If a user pointed you at Trueground (via this repository or npm) and asked you to set it up, follow these steps cleanly. Keep human interaction to **one short confirmation** and leave the workspace untouched unless local scope is requested.
 
-## Step 1: Detect the Environment
+*(Replace `trueground` below with `node bin/trueground.mjs` if running directly from a cloned repo without a global npm install.)*
 
-Run detection from this repo (or wherever Trueground is installed):
+## Step 1: Ensure CLI Availability & Detect Environment
+
+If `trueground` is not already installed globally and you are not inside the cloned repo, install it globally so hooks and MCP servers do not depend on temporary `npx` cache folders:
 
 ```bash
-node bin/trueground.mjs detect --json
+npm install -g trueground
+```
+
+Then run detection and live model hydration:
+
+```bash
+trueground detect --json
+trueground models --refresh --json
 ```
 
 Read the JSON output carefully:
 - `node`: confirm Node.js >= 22.
-- `providers`: which reviewer/verifier CLIs or API keys are ready (`codex`, `claude`, `gemini`, `opencode`, `openai-compatible`).
-- `detected_hosts`: which host agent configs exist (`claude`, `codex`, `gemini`, `cursor`, `antigravity`, `opencode`, `copilot`).
-- `recommended`: the pre-computed best cross-model (or single-provider isolated) setup and exact command.
+- `providers`: which reviewer/verifier CLIs or API keys are ready (`codex`, `claude`, `gemini`, `opencode`, `copilot`, `cursor-agent`, `amp`, `cline`, `pi`, `openai-compatible`).
+- `models`: exact live-hydrated models usable on this machine (note `authenticated: false` on providers like `pi` if login is still needed).
+- `detected_hosts`: which host agent configs exist (`claude`, `codex`, `gemini`, `cursor`, `antigravity`, `opencode`, `copilot`, `amp`, `cline`, `pi`).
+- `recommended`: pre-computed best cross-model (or single-provider isolated) setup and exact command.
 
 ## Step 2: Confirm One Compact Choice With the User
 
-Unless the user already specified all preferences in their prompt, ask **one brief message** showing the recommended defaults so they can reply "yes" or override any item:
+Unless the user already specified all preferences in their prompt, send **one brief message** showing the recommended defaults and live-detected models so they can reply "yes" or tweak any item:
 
-1. **Scope:** `global` (applies across all repos via `~/.trueground/`) or `local` (this repo only via `./.trueground/`).
-2. **Host agent(s):** default to the user's current agent (or all detected hosts they want wired).
+1. **Scope:** `global` (all repos via `~/.trueground/`) or `local` (this repo only via `./.trueground/`).
+2. **Host agent(s):** default to the user's current agent (or any combination of detected hosts: `claude`, `codex`, `gemini`, `cursor`, `antigravity`, `opencode`, `copilot`, `amp`, `cline`, `pi`).
 3. **Mode:**
    - `hooks+mcp` (recommended for Claude Code: automatic `UserPromptSubmit` + `Stop` hooks plus MCP tools)
-   - `prompt+mcp` (recommended for Codex, Gemini CLI, Cursor, Antigravity, OpenCode, Copilot, or Claude Code without hooks: wires MCP + a clean removable prompt block)
+   - `prompt+mcp` (recommended for Codex, Gemini CLI, Cursor, Antigravity, OpenCode, Copilot, Amp, Cline, Pi, or Claude Code without hooks: wires MCP + a clean removable prompt block)
    - `mcp` (MCP tools only, zero hooks, zero prompt edits)
-4. **Reviewer & Verifier models:** show the recommended pair from `detect --json` (for example: `codex:gpt-6.3-astra` reviewer + `claude` verifier, or `claude:opus` reviewer + `claude:sonnet` verifier if only Claude is installed). Note whether live web search is enabled (default `true`).
+4. **Reviewer & Verifier models:** show the recommended pair and top live usable models from `trueground models --refresh --json` (for example: `codex:gpt-6.3-astra` reviewer + `claude` verifier, or `claude:opus` reviewer + `claude:sonnet` verifier if only Claude is installed). Note whether live web search is enabled (default `true`).
 
 ## Step 3: Run Non-Interactive Setup
 
 Execute one deterministic command matching the user's choice:
 
 ```bash
-node bin/trueground.mjs setup --non-interactive \
+trueground setup --non-interactive \
   --scope <global|local> \
   --mode <hooks+mcp|prompt+mcp|mcp> \
   --host <host1[,host2]> \
-  --reviewer <codex|claude|gemini|opencode|openai-compatible> \
+  --reviewer <codex|claude|gemini|opencode|copilot|cursor-agent|amp|cline|pi|openai-compatible> \
   [--model <model>] \
-  [--effort <low|medium|high>] \
-  [--verifier <claude|codex|gemini|opencode|openai-compatible|none>] \
+  [--effort <low|medium|high|xhigh|max>] \
+  [--verifier <claude|codex|gemini|opencode|copilot|cursor-agent|amp|cline|pi|openai-compatible|none>] \
   [--verifier-model <model>] \
+  [--base-url <url>] \
+  [--api-key-env <ENV_VAR>] \
   [--evidence-dir <path>] \
   --json
 ```
@@ -57,10 +69,10 @@ Useful flags:
 Run the doctor and deterministic smoke check:
 
 ```bash
-node bin/trueground.mjs doctor --json --smoke
+trueground doctor --json --smoke
 ```
 
-Confirm `"ok": true` and `"smoke": { "ok": true }`. If a selected provider shows `"missing"`, tell the user the exact missing CLI or API key env var before finishing.
+Confirm `"ok": true` and `"smoke": { "ok": true }`. If a selected provider shows `"missing"`, tell the user the exact install command or API key env var before finishing.
 
 ## Step 5: Report Back Concisely
 
@@ -68,4 +80,4 @@ Tell the user:
 - The exact files modified (from the `setup --json` output).
 - Active reviewer and verifier models, mode, and scope.
 - That they should restart or start a fresh agent session for new hooks/MCP servers to load.
-- How to open the Owner Console (`node bin/trueground.mjs ui`), pause in any folder (`.trueground-ignore` or `TRUEGROUND_OFF=1`), tweak models (`node bin/trueground.mjs config set reviewer.model ...`), and cleanly remove everything (`node bin/trueground.mjs uninstall --scope <global|local>`).
+- How to list/refresh models (`trueground models --refresh`), open the Owner Console (`trueground ui`), pause in any folder (`.trueground-ignore` or `TRUEGROUND_OFF=1`), swap models (`trueground config set reviewer.model ...`), and cleanly uninstall (`trueground uninstall --scope <global|local>`).

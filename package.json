@@ -1,8 +1,8 @@
 {
   "name": "trueground",
-  "version": "1.0.0-alpha.1",
+  "version": "1.0.0",
   "type": "module",
-  "description": "Independent, read-only oversight, epistemic memory, and live ground-truth checks for AI agents (Claude Code, Codex, Gemini CLI, Cursor, OpenCode, MCP).",
+  "description": "Independent, read-only oversight, epistemic memory, and live ground-truth checks for AI coding agents (Claude Code, Codex, Gemini CLI, Cursor, OpenCode, Copilot, Amp, Cline, Pi, Antigravity, MCP).",
   "homepage": "https://trueground.dev",
   "repository": {
     "type": "git",
@@ -17,6 +17,11 @@
     "gemini-cli",
     "cursor",
     "opencode",
+    "copilot-cli",
+    "amp",
+    "cline",
+    "pi",
+    "antigravity",
     "mcp",
     "hooks",
     "oversight",
@@ -37,6 +42,7 @@
   ],
   "exports": {
     ".": "./src/review.mjs",
+    "./catalog": "./src/catalog.mjs",
     "./config": "./src/config.mjs",
     "./adapters": "./src/adapters.mjs",
     "./hooks": "./src/hooks.mjs",
@@ -47,6 +53,7 @@
     "test": "node --test test/trueground.test.mjs",
     "doctor": "node bin/trueground.mjs doctor",
     "detect": "node bin/trueground.mjs detect --json",
+    "models": "node bin/trueground.mjs models --refresh",
     "setup": "node bin/trueground.mjs setup",
     "ui": "node bin/trueground.mjs ui"
   },

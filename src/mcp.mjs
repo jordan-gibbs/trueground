@@ -1,4 +1,5 @@
 import readline from "node:readline";
+import { readCachedModelCatalog } from "./catalog.mjs";
 import { VALID_PROVIDERS, VALID_VERIFIER_PROVIDERS, loadConfig } from "./config.mjs";
 import {
   buildCompactOntologyContext,
@@ -28,10 +29,18 @@ export const MCP_TOOLS = [
         constraints: { type: "array", items: { type: "string" }, description: "Known owner constraints or tolerances." },
         web: { type: "boolean", description: "Enable live web research during Pass 2/3 (defaults to owner config)." },
         skip_blind: { type: "boolean", description: "Skip blind Pass 1 for quick iterative code checks.", default: false },
-        reviewer_provider: { type: "string", enum: ["codex", "claude", "gemini", "opencode", "openai-compatible"], description: "Optional reviewer provider override (e.g. codex, claude, gemini)." },
-        reviewer_model: { type: "string", description: "Optional reviewer model override (e.g. gpt-6.3-astra, opus, sonnet)." },
-        reviewer_effort: { type: "string", description: "Optional reasoning effort override (low, medium, high)." },
-        verifier_provider: { type: "string", enum: ["codex", "claude", "gemini", "opencode", "openai-compatible", "none"], description: "Optional Pass 3 verifier provider override." },
+        reviewer_provider: {
+          type: "string",
+          enum: ["codex", "claude", "gemini", "opencode", "copilot", "cursor-agent", "amp", "cline", "pi", "openai-compatible"],
+          description: "Optional reviewer provider override (e.g. codex, claude, gemini, opencode, copilot, cursor-agent, amp, cline, pi)."
+        },
+        reviewer_model: { type: "string", description: "Optional reviewer model override (e.g. gpt-6.3-astra, claude-opus-5-6, opus, gemini-4-carbon)." },
+        reviewer_effort: { type: "string", description: "Optional reasoning effort override (low, medium, high, xhigh, max)." },
+        verifier_provider: {
+          type: "string",
+          enum: ["codex", "claude", "gemini", "opencode", "copilot", "cursor-agent", "amp", "cline", "pi", "openai-compatible", "none"],
+          description: "Optional Pass 3 verifier provider override."
+        },
         verifier_model: { type: "string", description: "Optional Pass 3 verifier model override." }
       }
     }
@@ -141,7 +150,7 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, fakeHandle
       result: {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: "trueground", version: "1.0.0-alpha.1" }
+        serverInfo: { name: "trueground", version: "1.0.0" }
       }
     };
   }
@@ -194,10 +203,19 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, fakeHandle
           fakeHandler
         });
       } else if (toolName === "trueground_status") {
+        const cachedCatalog = readCachedModelCatalog(stateDir);
+        const availableProviders = cachedCatalog
+          ? Object.fromEntries(
+              Object.entries(cachedCatalog.providers)
+                .filter(([, v]) => v.available)
+                .map(([k, v]) => [k, { recommended: v.recommended, models: v.models.slice(0, 10).map((m) => m.id) }])
+            )
+          : null;
         const modelSummary = {
           reviewer: { provider: cfg.reviewer.provider, model: cfg.reviewer.model, effort: cfg.reviewer.reasoning_effort, web: cfg.reviewer.web },
           verifier: { provider: cfg.verifier.provider, model: cfg.verifier.model, enabled: cfg.verifier.enabled !== false },
-          allow_agent_model_override: cfg.policy?.allow_agent_model_override !== false
+          allow_agent_model_override: cfg.policy?.allow_agent_model_override !== false,
+          ...(availableProviders ? { hydrated_providers: availableProviders } : {})
         };
         if (!args.project) {
           const all = listProjects(stateDir);

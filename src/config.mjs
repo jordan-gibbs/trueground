@@ -10,8 +10,33 @@ import {
   writeJsonAtomic
 } from "./store.mjs";
 
-export const VALID_PROVIDERS = new Set(["codex", "claude", "gemini", "opencode", "openai-compatible", "fake"]);
-export const VALID_VERIFIER_PROVIDERS = new Set(["codex", "claude", "gemini", "opencode", "openai-compatible", "none", "fake"]);
+export const VALID_PROVIDERS = new Set([
+  "codex",
+  "claude",
+  "gemini",
+  "opencode",
+  "copilot",
+  "cursor-agent",
+  "amp",
+  "cline",
+  "pi",
+  "openai-compatible",
+  "fake"
+]);
+export const VALID_VERIFIER_PROVIDERS = new Set([
+  "codex",
+  "claude",
+  "gemini",
+  "opencode",
+  "copilot",
+  "cursor-agent",
+  "amp",
+  "cline",
+  "pi",
+  "openai-compatible",
+  "none",
+  "fake"
+]);
 export const VALID_MODES = new Set(["hooks+mcp", "prompt+mcp", "mcp"]);
 export const VALID_SCOPES = new Set(["global", "local"]);
 

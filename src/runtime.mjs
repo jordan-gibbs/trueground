@@ -341,14 +341,75 @@ export function resolveOpencodeEntrypoint() {
   return { executable: onPath, prefixArgs: [], mode: "shell_shim" };
 }
 
+export function resolveCopilotEntrypoint() {
+  return resolveNodeCli(
+    process.platform === "win32" ? ["copilot.exe", "copilot.cmd", "copilot.ps1"] : ["copilot"],
+    ["@github", "copilot", "index.js"]
+  );
+}
+
+export function resolveCursorAgentEntrypoint() {
+  const direct = findOnPath(
+    process.platform === "win32" ? ["cursor-agent.exe", "cursor-agent.cmd", "cursor-agent.ps1"] : ["cursor-agent"]
+  );
+  if (direct) {
+    return { executable: direct, prefixArgs: [], mode: direct.endsWith(".exe") || process.platform !== "win32" ? "native" : "shell_shim" };
+  }
+  const agentBin = findOnPath(process.platform === "win32" ? ["agent.exe", "agent.cmd"] : ["agent"]);
+  if (!agentBin) return null;
+  const home = process.env.USERPROFILE || process.env.HOME || "";
+  if (home && fs.existsSync(path.join(home, ".cursor"))) {
+    return { executable: agentBin, prefixArgs: [], mode: agentBin.endsWith(".exe") || process.platform !== "win32" ? "native" : "shell_shim" };
+  }
+  return null;
+}
+
+export function resolveAmpEntrypoint() {
+  return resolveNodeCli(
+    process.platform === "win32" ? ["amp.exe", "amp.cmd", "amp.ps1"] : ["amp"],
+    ["@ampcode", "cli", "dist", "main.js"]
+  );
+}
+
+export function resolveClineEntrypoint() {
+  return resolveNodeCli(
+    process.platform === "win32" ? ["cline.exe", "cline.cmd", "cline.ps1"] : ["cline"],
+    ["cline", "dist", "cli.mjs"]
+  );
+}
+
+export function resolvePiEntrypoint() {
+  return resolveNodeCli(
+    process.platform === "win32" ? ["pi.exe", "pi.cmd", "pi.ps1"] : ["pi"],
+    ["@earendil-works", "pi-coding-agent", "dist", "cli.js"]
+  );
+}
+
+export function resolveProviderEntrypoint(provider) {
+  if (provider === "codex") return resolveCodexEntrypoint();
+  if (provider === "claude") {
+    const exe = resolveClaudeExecutable();
+    return exe ? { executable: exe, prefixArgs: [], mode: "native" } : null;
+  }
+  if (provider === "gemini") return resolveGeminiEntrypoint();
+  if (provider === "opencode") return resolveOpencodeEntrypoint();
+  if (provider === "copilot") return resolveCopilotEntrypoint();
+  if (provider === "cursor-agent") return resolveCursorAgentEntrypoint();
+  if (provider === "amp") return resolveAmpEntrypoint();
+  if (provider === "cline") return resolveClineEntrypoint();
+  if (provider === "pi") return resolvePiEntrypoint();
+  return null;
+}
+
 function buildCleanEnv(extraKeyNames = []) {
   const keep = [
     "PATH", "Path", "PATHEXT", "COMSPEC", "ComSpec", "SystemRoot", "SYSTEMROOT",
     "WINDIR", "TEMP", "TMP", "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH",
     "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)",
-    "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+    "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "CLINE_DATA_DIR", "CLINE_MCP_SETTINGS_PATH",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
     "NODE_OPTIONS", "SSL_CERT_FILE", "SSL_CERT_DIR", "NO_COLOR",
-    "OPENAI_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
+    "OPENAI_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "AMP_API_KEY",
     ...extraKeyNames
   ];
   const env = {
@@ -421,10 +482,6 @@ function spawnSafe(executable, args, options = {}) {
 }
 
 export function detectProviders() {
-  const codex = resolveCodexEntrypoint();
-  const claude = resolveClaudeExecutable();
-  const gemini = resolveGeminiEntrypoint();
-  const opencode = resolveOpencodeEntrypoint();
   const probe = (exe, args) => {
     try {
       const r = spawnSafe(exe, args, { encoding: "utf8", timeout: 5000, windowsHide: true, env: buildCleanEnv() });
@@ -434,28 +491,25 @@ export function detectProviders() {
     }
     return null;
   };
-  const openaiKey = Boolean(process.env.OPENAI_API_KEY || process.env.OPENROUTER_API_KEY);
+  const inspectCli = (name) => {
+    const entry = resolveProviderEntrypoint(name);
+    return {
+      available: Boolean(entry),
+      version: entry ? probe(entry.executable, [...entry.prefixArgs, "--version"]) : null,
+      mode: entry ? entry.mode : null
+    };
+  };
+  const openaiKey = Boolean(process.env.OPENAI_API_KEY || process.env.OPENROUTER_API_KEY || process.env.TRUEGROUND_REVIEWER_BASE_URL);
   return {
-    codex: {
-      available: Boolean(codex),
-      version: codex ? probe(codex.executable, [...codex.prefixArgs, "--version"]) : null,
-      mode: codex ? codex.mode : null
-    },
-    claude: {
-      available: Boolean(claude),
-      version: claude ? probe(claude, ["--version"]) : null,
-      mode: claude ? "native" : null
-    },
-    gemini: {
-      available: Boolean(gemini),
-      version: gemini ? probe(gemini.executable, [...gemini.prefixArgs, "--version"]) : null,
-      mode: gemini ? gemini.mode : null
-    },
-    opencode: {
-      available: Boolean(opencode),
-      version: opencode ? probe(opencode.executable, [...opencode.prefixArgs, "--version"]) : null,
-      mode: opencode ? opencode.mode : null
-    },
+    codex: inspectCli("codex"),
+    claude: inspectCli("claude"),
+    gemini: inspectCli("gemini"),
+    opencode: inspectCli("opencode"),
+    copilot: inspectCli("copilot"),
+    "cursor-agent": inspectCli("cursor-agent"),
+    amp: inspectCli("amp"),
+    cline: inspectCli("cline"),
+    pi: inspectCli("pi"),
     "openai-compatible": {
       available: openaiKey,
       version: openaiKey ? "env-key-detected" : null,
@@ -833,23 +887,425 @@ export function runOpencodeAgent({
   }
 }
 
+export function runCopilotAgent({
+  prompt,
+  schema,
+  workspace = null,
+  blind = false,
+  model = null,
+  timeoutMs = DEFAULT_TIMEOUT_MS
+}) {
+  const entry = resolveCopilotEntrypoint();
+  if (!entry) throw new TruegroundError("PROVIDER_UNAVAILABLE", "GitHub Copilot CLI was not found on PATH.");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "trueground-copilot-"));
+  try {
+    const effectiveCwd = blind || !workspace ? tmpDir : path.resolve(workspace);
+    const wrappedPrompt = [
+      "READ-ONLY MODE: Do NOT create, edit, delete, or modify any files.",
+      prompt,
+      "",
+      "STRICT OUTPUT CONTRACT: Return ONLY raw valid JSON matching this JSON Schema (no prose, no markdown fences):",
+      JSON.stringify(schema)
+    ].join("\n");
+
+    const args = [
+      ...entry.prefixArgs,
+      "--silent",
+      "--deny-tool", "write",
+      "--deny-tool", "shell(*)",
+      "--available-tools", blind ? "" : "view,grep,glob"
+    ];
+    if (model) args.push("--model", model);
+    args.push("-p", wrappedPrompt);
+
+    const start = Date.now();
+    const res = spawnSafe(entry.executable, args, {
+      cwd: effectiveCwd,
+      encoding: "utf8",
+      timeout: timeoutMs,
+      maxBuffer: 16 * 1024 * 1024,
+      windowsHide: true,
+      env: buildCleanEnv()
+    });
+    const elapsed_ms = Date.now() - start;
+
+    if (res.error) {
+      if (res.error.code === "ETIMEDOUT") throw new TruegroundError("PROVIDER_TIMEOUT", `Copilot CLI timed out after ${timeoutMs}ms.`);
+      throw new TruegroundError("PROVIDER_ERROR", `Copilot CLI spawn failed: ${res.error.message}`);
+    }
+    if (res.status !== 0) {
+      const detail = String(res.stderr || res.stdout || "").trim().slice(0, 260);
+      throw new TruegroundError("PROVIDER_NONZERO_EXIT", `Copilot CLI exited ${res.status}: ${detail}`);
+    }
+
+    const data = extractJson(res.stdout);
+    return {
+      provider: "copilot",
+      model: model || "default",
+      data,
+      trace: { commands_run: [], commands_failed: [], web_searches: [] },
+      usage: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, cost_usd: 0 },
+      elapsed_ms
+    };
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // Ignore transient Windows temp lock.
+    }
+  }
+}
+
+export function runCursorAgent({
+  prompt,
+  schema,
+  workspace = null,
+  blind = false,
+  model = null,
+  timeoutMs = DEFAULT_TIMEOUT_MS
+}) {
+  const entry = resolveCursorAgentEntrypoint();
+  if (!entry) throw new TruegroundError("PROVIDER_UNAVAILABLE", "Cursor CLI (agent / cursor-agent) was not found on PATH.");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "trueground-cursor-"));
+  try {
+    const effectiveCwd = blind || !workspace ? tmpDir : path.resolve(workspace);
+    const wrappedPrompt = [
+      "READ-ONLY MODE: Do NOT create, edit, delete, or modify any workspace files.",
+      prompt,
+      "",
+      "STRICT OUTPUT CONTRACT: Return ONLY raw valid JSON matching this JSON Schema (no prose, no markdown fences):",
+      JSON.stringify(schema)
+    ].join("\n");
+
+    // Deliberately omit --force / --yolo so Cursor CLI stays non-mutating!
+    const args = [...entry.prefixArgs, "-p", wrappedPrompt, "--output-format", "json", "--trust"];
+    if (model) args.push("--model", model);
+
+    const start = Date.now();
+    const res = spawnSafe(entry.executable, args, {
+      cwd: effectiveCwd,
+      encoding: "utf8",
+      timeout: timeoutMs,
+      maxBuffer: 16 * 1024 * 1024,
+      windowsHide: true,
+      env: buildCleanEnv()
+    });
+    const elapsed_ms = Date.now() - start;
+
+    if (res.error) {
+      if (res.error.code === "ETIMEDOUT") throw new TruegroundError("PROVIDER_TIMEOUT", `Cursor CLI timed out after ${timeoutMs}ms.`);
+      throw new TruegroundError("PROVIDER_ERROR", `Cursor CLI spawn failed: ${res.error.message}`);
+    }
+    if (res.status !== 0) {
+      const detail = String(res.stderr || res.stdout || "").trim().slice(0, 260);
+      throw new TruegroundError("PROVIDER_NONZERO_EXIT", `Cursor CLI exited ${res.status}: ${detail}`);
+    }
+
+    const envelope = extractJson(res.stdout);
+    const bodyText = typeof envelope?.result === "string"
+      ? envelope.result
+      : typeof envelope?.response === "string"
+        ? envelope.response
+        : typeof envelope?.text === "string"
+          ? envelope.text
+          : null;
+    const data = bodyText ? extractJson(bodyText) : envelope;
+    return {
+      provider: "cursor-agent",
+      model: model || "default",
+      data,
+      trace: { commands_run: [], commands_failed: [], web_searches: [] },
+      usage: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, cost_usd: 0 },
+      elapsed_ms
+    };
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // Ignore transient Windows temp lock.
+    }
+  }
+}
+
+export function runAmpAgent({
+  prompt,
+  schema,
+  workspace = null,
+  blind = false,
+  model = null,
+  timeoutMs = DEFAULT_TIMEOUT_MS
+}) {
+  const entry = resolveAmpEntrypoint();
+  if (!entry) throw new TruegroundError("PROVIDER_UNAVAILABLE", "Sourcegraph Amp CLI (amp) was not found on PATH.");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "trueground-amp-"));
+  try {
+    const effectiveCwd = blind || !workspace ? tmpDir : path.resolve(workspace);
+    const wrappedPrompt = [
+      "READ-ONLY MODE: Do NOT create, edit, delete, or modify any workspace files or run mutating commands.",
+      prompt,
+      "",
+      "STRICT OUTPUT CONTRACT: Return ONLY raw valid JSON matching this JSON Schema (no prose, no markdown fences):",
+      JSON.stringify(schema)
+    ].join("\n");
+
+    const args = [...entry.prefixArgs, "-x"];
+    if (model && ["deep", "smart", "fast", "low", "medium", "high", "ultra"].includes(String(model).toLowerCase())) {
+      args.push("--mode", String(model).toLowerCase());
+    }
+
+    const start = Date.now();
+    const res = spawnSafe(entry.executable, args, {
+      cwd: effectiveCwd,
+      input: wrappedPrompt,
+      encoding: "utf8",
+      timeout: timeoutMs,
+      maxBuffer: 16 * 1024 * 1024,
+      windowsHide: true,
+      env: buildCleanEnv()
+    });
+    const elapsed_ms = Date.now() - start;
+
+    if (res.error) {
+      if (res.error.code === "ETIMEDOUT") throw new TruegroundError("PROVIDER_TIMEOUT", `Amp CLI timed out after ${timeoutMs}ms.`);
+      throw new TruegroundError("PROVIDER_ERROR", `Amp CLI spawn failed: ${res.error.message}`);
+    }
+    if (res.status !== 0) {
+      const detail = String(res.stderr || res.stdout || "").trim().slice(0, 260);
+      throw new TruegroundError("PROVIDER_NONZERO_EXIT", `Amp CLI exited ${res.status}: ${detail}`);
+    }
+
+    const data = extractJson(res.stdout);
+    return {
+      provider: "amp",
+      model: model || "default",
+      data,
+      trace: { commands_run: [], commands_failed: [], web_searches: [] },
+      usage: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, cost_usd: 0 },
+      elapsed_ms
+    };
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // Ignore transient Windows temp lock.
+    }
+  }
+}
+
+export function runClineAgent({
+  prompt,
+  schema,
+  workspace = null,
+  blind = false,
+  model = null,
+  reasoningEffort = null,
+  timeoutMs = DEFAULT_TIMEOUT_MS
+}) {
+  const entry = resolveClineEntrypoint();
+  if (!entry) throw new TruegroundError("PROVIDER_UNAVAILABLE", "Cline CLI (cline) was not found on PATH.");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "trueground-cline-"));
+  try {
+    const effectiveCwd = blind || !workspace ? tmpDir : path.resolve(workspace);
+    const wrappedPrompt = [
+      "READ-ONLY PLAN MODE: Inspect and verify without creating, editing, or modifying files.",
+      prompt,
+      "",
+      "STRICT OUTPUT CONTRACT: Return ONLY raw valid JSON matching this JSON Schema (no prose, no markdown fences):",
+      JSON.stringify(schema)
+    ].join("\n");
+
+    const args = [
+      ...entry.prefixArgs,
+      "--plan",
+      "--json",
+      "--auto-approve", "false",
+      "-c", effectiveCwd,
+      "--timeout", String(Math.max(30, Math.ceil(timeoutMs / 1000)))
+    ];
+    if (model) args.push("-m", model);
+    if (reasoningEffort && ["none", "low", "medium", "high", "xhigh"].includes(String(reasoningEffort).toLowerCase())) {
+      args.push("--thinking", String(reasoningEffort).toLowerCase());
+    }
+
+    const start = Date.now();
+    const res = spawnSafe(entry.executable, args, {
+      cwd: effectiveCwd,
+      input: wrappedPrompt,
+      encoding: "utf8",
+      timeout: timeoutMs + 5000,
+      maxBuffer: 16 * 1024 * 1024,
+      windowsHide: true,
+      env: buildCleanEnv()
+    });
+    const elapsed_ms = Date.now() - start;
+
+    if (res.error) {
+      if (res.error.code === "ETIMEDOUT") throw new TruegroundError("PROVIDER_TIMEOUT", `Cline CLI timed out after ${timeoutMs}ms.`);
+      throw new TruegroundError("PROVIDER_ERROR", `Cline CLI spawn failed: ${res.error.message}`);
+    }
+    if (res.status !== 0) {
+      const detail = String(res.stderr || res.stdout || "").trim().slice(0, 260);
+      throw new TruegroundError("PROVIDER_NONZERO_EXIT", `Cline CLI exited ${res.status}: ${detail}`);
+    }
+
+    const lines = String(res.stdout || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    let resultText = null;
+    for (const line of lines) {
+      try {
+        const ev = JSON.parse(line);
+        if (ev?.type === "run_result" && typeof ev.text === "string") resultText = ev.text;
+        else if (typeof ev?.text === "string" && ev.text.includes("{")) resultText = ev.text;
+      } catch {
+        // Ignore non-JSON lines.
+      }
+    }
+    const data = extractJson(resultText || res.stdout);
+    return {
+      provider: "cline",
+      model: model || "default",
+      data,
+      trace: { commands_run: [], commands_failed: [], web_searches: [] },
+      usage: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, cost_usd: 0 },
+      elapsed_ms
+    };
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // Ignore transient Windows temp lock.
+    }
+  }
+}
+
+export function runPiAgent({
+  prompt,
+  schema,
+  workspace = null,
+  blind = false,
+  model = null,
+  reasoningEffort = null,
+  timeoutMs = DEFAULT_TIMEOUT_MS
+}) {
+  const entry = resolvePiEntrypoint();
+  if (!entry) throw new TruegroundError("PROVIDER_UNAVAILABLE", "Pi CLI (pi) was not found on PATH.");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "trueground-pi-"));
+  try {
+    const effectiveCwd = blind || !workspace ? tmpDir : path.resolve(workspace);
+    const promptPath = path.join(tmpDir, "prompt.md");
+    const wrappedPrompt = [
+      "READ-ONLY MODE: Do NOT create, edit, delete, or modify any files.",
+      prompt,
+      "",
+      "STRICT OUTPUT CONTRACT: Return ONLY raw valid JSON matching this JSON Schema (no prose, no markdown fences):",
+      JSON.stringify(schema)
+    ].join("\n");
+    fs.writeFileSync(promptPath, wrappedPrompt, "utf8");
+
+    const args = [
+      ...entry.prefixArgs,
+      "-p",
+      "--mode", "json",
+      "--no-session",
+      "--no-extensions",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--no-approve"
+    ];
+    if (blind) {
+      args.push("--no-tools");
+    } else {
+      args.push("--tools", "read");
+    }
+    if (model) args.push("--model", model);
+    if (reasoningEffort && ["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(String(reasoningEffort).toLowerCase())) {
+      args.push("--thinking", String(reasoningEffort).toLowerCase());
+    }
+    args.push("--", `@${promptPath}`, "Execute the review instructions in the attached prompt file and output only valid JSON.");
+
+    const start = Date.now();
+    const res = spawnSafe(entry.executable, args, {
+      cwd: effectiveCwd,
+      encoding: "utf8",
+      timeout: timeoutMs,
+      maxBuffer: 16 * 1024 * 1024,
+      windowsHide: true,
+      env: buildCleanEnv()
+    });
+    const elapsed_ms = Date.now() - start;
+
+    if (res.error) {
+      if (res.error.code === "ETIMEDOUT") throw new TruegroundError("PROVIDER_TIMEOUT", `Pi CLI timed out after ${timeoutMs}ms.`);
+      throw new TruegroundError("PROVIDER_ERROR", `Pi CLI spawn failed: ${res.error.message}`);
+    }
+    if (res.status !== 0) {
+      const detail = String(res.stderr || res.stdout || "").trim().slice(0, 260);
+      throw new TruegroundError("PROVIDER_NONZERO_EXIT", `Pi CLI exited ${res.status}: ${detail}`);
+    }
+
+    const lines = String(res.stdout || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    let finalAssistantText = "";
+    const usage = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, cost_usd: 0 };
+    for (const line of lines) {
+      try {
+        const ev = JSON.parse(line);
+        if (ev?.type === "message_end" && ev.message?.role === "assistant") {
+          const blocks = Array.isArray(ev.message.content) ? ev.message.content : [];
+          const text = blocks.filter((b) => b?.type === "text" && b.text).map((b) => b.text).join("\n").trim();
+          if (text) finalAssistantText = text;
+          const u = ev.message.usage || ev.usage;
+          if (u && typeof u === "object") {
+            usage.input_tokens = Math.max(usage.input_tokens, Number(u.input || u.inputTokens || u.input_tokens || 0));
+            usage.cached_input_tokens = Math.max(usage.cached_input_tokens, Number(u.cacheRead || u.cached_input_tokens || 0));
+            usage.output_tokens = Math.max(usage.output_tokens, Number(u.output || u.outputTokens || u.output_tokens || 0));
+            usage.cost_usd = Math.max(usage.cost_usd, Number(u.cost?.total || u.cost_usd || 0));
+          }
+        }
+      } catch {
+        // Ignore non-JSON lines.
+      }
+    }
+    const data = extractJson(finalAssistantText || res.stdout);
+    return {
+      provider: "pi",
+      model: model || "default",
+      data,
+      trace: { commands_run: [], commands_failed: [], web_searches: [] },
+      usage,
+      elapsed_ms
+    };
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // Ignore transient Windows temp lock.
+    }
+  }
+}
+
 export function runOpenAiCompatibleAgent({
   prompt,
   schema,
-  model = "gpt-5.4",
+  model = "gpt-6.2-sol",
   baseUrl = null,
   apiKeyEnv = null,
   timeoutMs = DEFAULT_TIMEOUT_MS
 }) {
   const resolvedKeyEnv = apiKeyEnv || (process.env.OPENAI_API_KEY ? "OPENAI_API_KEY" : "OPENROUTER_API_KEY");
-  const apiKey = process.env[resolvedKeyEnv];
-  if (!apiKey) {
-    throw new TruegroundError("PROVIDER_UNAVAILABLE", `Missing API key in environment variable ${resolvedKeyEnv}.`);
-  }
   const resolvedBase = String(
     baseUrl ||
       (resolvedKeyEnv === "OPENROUTER_API_KEY" ? "https://openrouter.ai/api/v1" : "https://api.openai.com/v1")
   ).replace(/\/+$/, "");
+  const isLocalEndpoint = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\b/i.test(resolvedBase);
+  const apiKey = process.env[resolvedKeyEnv];
+  if (!apiKey && !isLocalEndpoint) {
+    throw new TruegroundError("PROVIDER_UNAVAILABLE", `Missing API key in environment variable ${resolvedKeyEnv}.`);
+  }
 
   const helper = `
     const payload = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
@@ -857,12 +1313,13 @@ export function runOpenAiCompatibleAgent({
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), payload.timeoutMs);
       try {
+        const headers = { "Content-Type": "application/json" };
+        if (payload.keyEnv && process.env[payload.keyEnv]) {
+          headers["Authorization"] = "Bearer " + process.env[payload.keyEnv];
+        }
         const r = await fetch(payload.url, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": "Bearer " + process.env[payload.keyEnv]
-          },
+          headers,
           body: JSON.stringify(payload.body),
           signal: ctrl.signal
         });
@@ -880,10 +1337,10 @@ export function runOpenAiCompatibleAgent({
 
   const reqPayload = {
     url: `${resolvedBase}/chat/completions`,
-    keyEnv: resolvedKeyEnv,
+    keyEnv: apiKey ? resolvedKeyEnv : null,
     timeoutMs,
     body: {
-      model: model || "gpt-5.4",
+      model: model || "gpt-6.2-sol",
       response_format: { type: "json_object" },
       messages: [
         {
@@ -939,6 +1396,11 @@ function dispatchProvider(provider, opts) {
   if (provider === "claude") return runClaudeAgent(opts);
   if (provider === "gemini") return runGeminiAgent(opts);
   if (provider === "opencode") return runOpencodeAgent(opts);
+  if (provider === "copilot") return runCopilotAgent(opts);
+  if (provider === "cursor-agent") return runCursorAgent(opts);
+  if (provider === "amp") return runAmpAgent(opts);
+  if (provider === "cline") return runClineAgent(opts);
+  if (provider === "pi") return runPiAgent(opts);
   if (provider === "openai-compatible") return runOpenAiCompatibleAgent(opts);
   throw new TruegroundError("INVALID_PROVIDER", `Unsupported provider "${provider}".`, 2);
 }
