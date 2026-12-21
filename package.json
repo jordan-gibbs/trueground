@@ -6,7 +6,7 @@
   "homepage": "https://trueground.dev",
   "repository": {
     "type": "git",
-    "url": "https://github.com/jordan-gibbs/trueground.git"
+    "url": "git+https://github.com/jordan-gibbs/trueground.git"
   },
   "license": "MIT",
   "keywords": [
