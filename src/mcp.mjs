@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import readline from "node:readline";
 import { parseOverseerList, readCachedModelCatalog } from "./catalog.mjs";
 import { VALID_OVERSEER_STRATEGIES, VALID_PROVIDERS, VALID_VERIFIER_PROVIDERS, loadConfig } from "./config.mjs";
@@ -7,7 +10,7 @@ import {
   upsertHypothesis
 } from "./ontology.mjs";
 import { runReview } from "./review.mjs";
-import { TruegroundError, listProjects, loadProject, mutateProject } from "./store.mjs";
+import { TruegroundError, findWorkspaceRoot, listProjects, loadProject, mutateProject } from "./store.mjs";
 import { runDecisionWatches, searchLocalEvidence } from "./watch.mjs";
 
 const PROTOCOL_VERSION = "2024-11-05";
@@ -27,6 +30,7 @@ export const MCP_TOOLS = [
         work_item: { type: "string", description: "Concrete next action or commitment about to be executed." },
         phase: { type: "string", enum: ["exploring", "deciding", "committing"], default: "deciding" },
         constraints: { type: "array", items: { type: "string" }, description: "Known owner constraints or tolerances." },
+        workspace: { type: "string", description: "Optional repository/workspace directory path to inspect read-only (defaults to the active repo root or configured default_workspace)." },
         web: { type: "boolean", description: "Enable live web research during Pass 2/3 (defaults to owner config)." },
         skip_blind: { type: "boolean", description: "Skip blind Pass 1 for quick iterative code checks.", default: false },
         reviewer_provider: {
@@ -149,7 +153,7 @@ export const MCP_TOOLS = [
   }
 ];
 
-export function handleMcpRequest(msg, { stateDir, evidenceDir = null, fakeHandler = null } = {}) {
+export function handleMcpRequest(msg, { stateDir, evidenceDir = null, defaultCwd = process.cwd(), fakeHandler = null } = {}) {
   const id = msg?.id ?? null;
   const method = msg?.method;
 
@@ -160,7 +164,7 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, fakeHandle
       result: {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: "trueground", version: "1.1.0" }
+        serverInfo: { name: "trueground", version: "1.1.1" }
       }
     };
   }
@@ -207,6 +211,25 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, fakeHandle
           throw new TruegroundError("INVALID_INPUT", `Unsupported overseer_strategy "${ovStrat}".`, 2);
         }
 
+        let mcpWorkspace = null;
+        if (args.workspace && String(args.workspace).trim()) {
+          const cand = path.resolve(String(args.workspace).trim());
+          if (fs.existsSync(cand) && fs.statSync(cand).isDirectory()) {
+            mcpWorkspace = cand;
+          }
+        }
+        if (!mcpWorkspace) {
+          const existingProj = loadProject(stateDir, projectId);
+          if (!existingProj?.workspace && !cfg.default_workspace && defaultCwd) {
+            const resolvedCwd = path.resolve(defaultCwd);
+            const homeLower = path.resolve(os.homedir()).toLowerCase();
+            const rootLower = path.parse(resolvedCwd).root.toLowerCase();
+            if (resolvedCwd.toLowerCase() !== homeLower && resolvedCwd.toLowerCase() !== rootLower && fs.existsSync(resolvedCwd)) {
+              mcpWorkspace = findWorkspaceRoot(resolvedCwd).root;
+            }
+          }
+        }
+
         data = runReview({
           stateDir,
           projectId,
@@ -215,7 +238,7 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, fakeHandle
           workItem: args.work_item || "",
           phase: args.phase || "deciding",
           constraints: Array.isArray(args.constraints) ? args.constraints : [],
-          workspace: null,
+          workspace: mcpWorkspace,
           web: webAllowed ? (allowWebOverride && args.web !== undefined ? Boolean(args.web) : null) : false,
           skipBlind: Boolean(args.skip_blind),
           reviewerProvider: revProv,

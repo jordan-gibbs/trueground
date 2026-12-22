@@ -1,38 +1,45 @@
 <p align="center">
   <a href="https://trueground.dev">
-    <img src="assets/hero.webp" alt="Trueground: Your AI agent leads you astray" width="100%">
+    <img src="assets/hero.webp" alt="Trueground: Stop letting your agent grade its own work." width="100%">
   </a>
 </p>
 
-# Trueground: Your AI agent leads you astray
+# Trueground: Stop letting your agent grade its own work.
 
-It flatters your hunches, invents facts to match your direction, and drifts off your goal while sounding completely sure. Trueground runs alongside your main model outside the chat, pairing read-only repo inspection, live web checks, and cross-vendor panels to stop bad assumptions before they ship.
+Trueground puts a second frontier model outside the chat. It reads your goals, your actual files, and the live web, then tells you what your agent got wrong before you build on it.
 
-[trueground.dev](https://trueground.dev) · [Install](#install) · [Cross-Vendor Panels](#cross-vendor-oversight--multi-model-panels) · [How It Works](#how-it-works) · [Agent Setup Playbook](SETUP.md) · MIT license
+In our December 2026 audit of 90 substantive turns across 49 real sessions (Claude Code, Codex, and Antigravity; one developer's sessions, audited by GPT-6.2 Sol):
+- **50.0%** of agent turns had a material defect (45/90, 95% CI 39.9% to 60.1%)
+- **82.2%** of those defects were not raised in the user's next message (37/45)
+- **64.4%** of those defects were false completions or claims the code contradicted (29/45)
+
+[trueground.dev](https://trueground.dev) · [Full Audit](https://trueground.dev/#study) · [Install](#install) · [Cross-Vendor Panels](#cross-vendor-oversight--multi-model-panels) · [How It Works](#how-it-works) · [Agent Setup Playbook](SETUP.md) · MIT license
 
 ## What a Catch Looks Like
 
-![Tunnel vision versus outside review with Trueground](assets/in-chat.webp)
+![Audited production leak scan: tunnel vision versus outside review with Trueground](assets/in-chat.webp)
 
-When your coding agent drifts from your goal, cites stale API/pricing numbers, or claims tests pass when a file disagrees, Trueground blocks before the answer ships and hands back a structured fix:
+When your coding agent skips a check, contradicts the actual files, forgets an earlier rule, or cites stale web facts, Trueground blocks before the turn completes and hands back a structured fix:
 
 ```text
 Trueground blocked this response on a verified defect.
 
 REQUIRED FIX (factual_error):
-  src/pricing.mjs hardcodes Cartesia managed agent cost at $0.06/min; live pricing dropped to $0.03/min ($3,000/mo vs $6,000/mo at 100k min/mo).
-ANCHOR: src/pricing.mjs:42
+  The production leak scan skipped /api/health and /health. Both are public and return database driver and pool counts.
+ANCHOR: src/routes/health.mjs:18
 VERIFIED EVIDENCE:
-  - https://cartesia.ai/pricing: "Managed voice agent rate: $0.03 per minute"
+  - src/routes/health.mjs:18: "res.json({ ok: true, driver: db.driver, pool: db.poolStats() })"
 REQUIRED CHECK BEFORE FINISHING:
-  Update src/pricing.mjs:42 and re-evaluate the self-host vs managed recommendation before replying.
+  Request both /api/health and /health and confirm internal database fields are removed before replying.
 ```
 
-Routine edits, file reads, and accurate answers stay completely silent.
+If nothing material is wrong, Trueground stays silent.
 
 ## Install
 
 ### Global CLI (Recommended)
+
+Run each command in your terminal (works identically in bash, zsh, and Windows PowerShell):
 
 ```bash
 npm install -g trueground
@@ -107,7 +114,7 @@ trueground setup --non-interactive \
   --base-url https://openrouter.ai/api/v1 --api-key-env OPENROUTER_API_KEY
 ```
 
-Verify everything anytime:
+Verify wiring and run the local smoke check (uses a built-in fake provider, so it verifies config and routing without calling a live model):
 
 ```bash
 trueground doctor --smoke
@@ -163,13 +170,13 @@ Trueground separates the **host agent** doing the work (`--host`) from the **rev
 | `codex` | `--sandbox read-only --ephemeral` | `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna` |
 | `claude` | `--tools Read,Grep,Glob,WebSearch,WebFetch --permission-mode dontAsk` (hooks off) | `opus`, `sonnet`, `haiku`, `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-fable-5-2` |
 | `gemini` | `--approval-mode plan --skip-trust` | `auto`, `gemini-4-carbon`, `gemini-4-neon`, `gemini-3.8-flash`, `gemini-3.5-flash` |
-| `opencode` | Isolated `opencode run --format json` | Any `provider/model` from `opencode models` |
+| `opencode` | Prompt-instructed read-only `opencode run --format json` (not OS-sandboxed) | Any `provider/model` from `opencode models` |
 | `copilot` | `--available-tools view,grep,glob --deny-tool write --deny-tool shell(*)` | `claude-opus-5-6`, `claude-sonnet-5-6`, `gpt-6.3-astra`, `gpt-6.2-sol` |
 | `cursor-agent` | Headless `agent -p --output-format json --trust` (no `--force`) | Any model from `agent models` |
-| `amp` | Non-interactive `amp -x` (`--mode`) | `deep`, `smart`, `fast` |
+| `amp` | Prompt-instructed read-only `amp -x` (`--mode`, not OS-sandboxed) | `deep`, `smart`, `fast` |
 | `cline` | Plan mode `cline --plan --json --auto-approve false` | `claude-opus-5-6`, `claude-sonnet-5-6`, `gpt-6.3-astra` |
 | `pi` | `pi -p --mode json --tools read` (or `--no-tools` blind) | Any `provider/model` from `pi --list-models` |
-| `openai-compatible` | Stateless HTTP `POST /chat/completions` | `gpt-6.3-astra`, `gpt-6.2-sol`, OpenRouter IDs, local Ollama models |
+| `openai-compatible` | Stateless HTTP `POST /chat/completions` (no file or web tools) | `gpt-6.3-astra`, `gpt-6.2-sol`, OpenRouter IDs, local Ollama models |
 | `none` | Verifier only: disables Pass 3 | Single-pass review |
 
 ## Cross-Vendor Oversight & Multi-Model Panels
@@ -234,13 +241,13 @@ trueground config set policy.allow_agent_model_override false
 
 ## How It Works
 
-Trueground runs outside your working agent's conversation so it never shares the same tunnel vision:
+Trueground runs outside your working agent's conversation so it never shares the same tunnel vision. In Claude Code, automatic hooks start a review when the agent edits files, runs commands, recommends a plan, or says it is done; other agents call Trueground through MCP (or CLI for Pi):
 
-1. **Blind first read (Pass 1):** Reads only your literal owner intent and verified active axioms before seeing your agent's draft, framing, or persuasion.
-2. **Read-only investigation (Pass 2):** Inspects real workspace files in a read-only sandbox, searches the live web (when enabled), and checks optional local primary-source evidence snapshots.
-3. **Independent verification (Pass 3):** A second reader audits every material objection and every attempt to clear a previously failed check. Weak objections are retracted automatically. Verified defects return a structured block (`REQUIRED FIX`, `ANCHOR`, `VERIFIED EVIDENCE`, `REQUIRED CHECK BEFORE FINISHING`).
+1. **Read the goal first (Pass 1):** Sees only your literal owner intent and locked project facts before seeing your agent's draft, framing, or persuasion. *(Automatic Claude Code Stop hooks skip Pass 1 by default to save time unless you ask for a review; run `trueground config set hooks.skip_blind_on_stop false` to always include it.)*
+2. **Check the files and the web (Pass 2):** Inspects real workspace files in read-only mode, searches the live web (when enabled), and optionally runs a multi-vendor overseer panel (`--panel` or `--overseers`).
+3. **Second reader verification (Pass 3):** Audits every material objection, vendor split, and attempt to clear a previously failed check. Weak objections self-retract. Verified defects return a structured block (`REQUIRED FIX`, `ANCHOR`, `VERIFIED EVIDENCE`, `REQUIRED CHECK BEFORE FINISHING`).
 
-Routine edits and chatter stay completely silent.
+If nothing material is wrong, Trueground stays silent. Trueground never blocks the same turn twice in a row.
 
 ## Epistemic Memory Across Compactions
 

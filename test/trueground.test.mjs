@@ -1008,3 +1008,60 @@ test("11. Multi-vendor overseer panels: opposite-vendor detection, split adjudic
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("12. MCP trueground_review resolves explicit workspace and falls back to active repo root on global setup", () => {
+  const tmp = makeTmpDir();
+  const stateDir = path.join(tmp, ".trueground");
+  const repoDir = path.join(tmp, "project-a");
+  const subDir = path.join(repoDir, "packages", "api");
+  const otherRepo = path.join(tmp, "project-b");
+  fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true });
+  fs.mkdirSync(subDir, { recursive: true });
+  fs.mkdirSync(path.join(otherRepo, ".git"), { recursive: true });
+  try {
+    const fake = (step) => (step === "investigate" ? baseInvestigate() : step === "verify" ? baseVerify() : { recommendation: "check", alternative: "alt", would_change_if: "x", key_assumptions: [], questions_to_test: [] });
+
+    // Global config (default_workspace=null): falls back to repo root of defaultCwd instead of null
+    const rFallback = handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 21,
+        method: "tools/call",
+        params: {
+          name: "trueground_review",
+          arguments: {
+            project: "mcp-ws-fallback",
+            goal: "Audit production health endpoints",
+            proposal: "Zero leaks found."
+          }
+        }
+      },
+      { stateDir, defaultCwd: subDir, fakeHandler: fake }
+    );
+    const p1 = JSON.parse(rFallback.result.content[0].text);
+    assert.equal(path.resolve(p1.workspace), path.resolve(repoDir));
+
+    // Explicit workspace argument overrides cleanly
+    const rExplicit = handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 22,
+        method: "tools/call",
+        params: {
+          name: "trueground_review",
+          arguments: {
+            project: "mcp-ws-explicit",
+            goal: "Audit second repo",
+            proposal: "Ready to ship.",
+            workspace: otherRepo
+          }
+        }
+      },
+      { stateDir, defaultCwd: subDir, fakeHandler: fake }
+    );
+    const p2 = JSON.parse(rExplicit.result.content[0].text);
+    assert.equal(path.resolve(p2.workspace), path.resolve(otherRepo));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

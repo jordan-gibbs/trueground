@@ -19,7 +19,7 @@ Skip `trueground_review` for trivial edits, typo fixes, formatting, or simple fi
 ## How to Call It Cleanly
 
 1. Keep `goal` strictly to the **owner's actual purpose and constraints**. Never sneak your draft proposal into `goal`, because Pass 1 reads `goal` blind before seeing `proposal`.
-2. Put your concrete plan, claim, diff summary, and test output in `proposal`.
+2. Put your concrete plan, claim, diff summary, and test output in `proposal`. Pass `workspace` with the active repository root path whenever calling a global MCP server so Pass 2 can inspect the right files read-only.
 3. Choose `phase` accurately:
    - `exploring`: early brainstorming (non-factual preference flags are deferred; factual errors still surface).
    - `deciding`: choosing an architecture, dependency, or plan.
