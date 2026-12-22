@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { resolveOpenAiCompatibleEndpoint } from "./config.mjs";
 import { readRawJsonFile, writeJsonAtomic } from "./store.mjs";
 
 export const CATALOG_DATE = "2026-12";
@@ -201,7 +202,7 @@ export function inferVendor(provider, model = null) {
   }
   if (p === "codex") return "openai";
   if (p === "claude") return "anthropic";
-  if (p === "gemini") return "google";
+  if (p === "gemini" || p === "antigravity") return "google";
   if (p === "copilot") return "github";
   if (p === "amp") return "sourcegraph";
   if (p === "cursor-agent" || p === "cursor") return "cursor";
@@ -388,13 +389,10 @@ function pickRecommended(provider, models) {
 }
 
 function fetchOpenAiCompatibleModelsSync({ baseUrl, apiKeyEnv }) {
-  const keyEnv = apiKeyEnv || (process.env.OPENAI_API_KEY ? "OPENAI_API_KEY" : process.env.OPENROUTER_API_KEY ? "OPENROUTER_API_KEY" : null);
-  const resolvedBase = String(
-    baseUrl ||
-      (keyEnv === "OPENROUTER_API_KEY" ? "https://openrouter.ai/api/v1" : "https://api.openai.com/v1")
-  ).replace(/\/+$/, "");
-  if (!keyEnv && !baseUrl) return null;
-  if (keyEnv && !process.env[keyEnv] && !baseUrl) return null;
+  const ep = resolveOpenAiCompatibleEndpoint({ baseUrl, apiKeyEnv });
+  if (ep.requiresKey && !ep.apiKey) return null;
+  const resolvedBase = ep.baseUrl;
+  const keyEnv = ep.apiKeyEnv;
 
   const helper = `
     const cfg = JSON.parse(require("node:fs").readFileSync(0, "utf8"));

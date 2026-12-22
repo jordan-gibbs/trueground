@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://trueground.dev">
-    <img src="assets/hero.webp" alt="Trueground: Stop letting your agent grade its own work." width="100%">
+    <img src="https://raw.githubusercontent.com/jordan-gibbs/trueground/main/assets/hero.webp" alt="Trueground: Stop letting your agent grade its own work." width="100%">
   </a>
 </p>
 
@@ -8,32 +8,42 @@
 
 Trueground puts a second frontier model outside the chat. It reads your goals, your actual files, and the live web, then tells you what your agent got wrong before you build on it.
 
-In our December 2026 survey of frontier models (GPT-6.3 Astra, Claude Opus 5.5 / Fable 5.2, and Gemini 4 Neon; 90 equal-weighted substantive turns across 49 real sessions, audited by GPT-6.2 Sol):
-- **50.0%** of agent turns had a material defect (45/90, 95% CI 39.9% to 60.1%)
-- **82.2%** of those defects were not raised in the user's next message (37/45)
-- **64.4%** of those defects were false completions or claims the code contradicted (29/45)
+In our December 2026 baseline audit of the founder's own 49 coding and research sessions (90 equal-weighted substantive turns: 30 GPT-6.3 Astra across 7 sessions, 30 Claude Opus 5.5 / Fable 5.2 across 26 sessions, 30 Gemini 4 Neon across 16 sessions; graded by GPT-6.2 Sol using read-only file/shell checks on 89/90 turns and live web search on 68/90, without human validation):
+- **50.0%** of agent turns had a material defect (45/90; turn-level 95% Wilson CI 39.9% to 60.1%, not session-clustered)
+- **80.0%** of defects with a follow-up turn were not raised in the next message (32/40, excluding 5 session-ending turns with no next message)
+- **64.4%** of material defects were false completions or claims the code contradicted (29/45)
+
+*This study measures baseline agent defects only. Trueground's prevention rate and false-positive rate have not yet been measured in a controlled trial.*
 
 [trueground.dev](https://trueground.dev) · [Full Audit](https://trueground.dev/#study) · [Install](#install) · [Cross-Vendor Panels](#cross-vendor-oversight--multi-model-panels) · [How It Works](#how-it-works) · [Agent Setup Playbook](SETUP.md) · MIT license
 
 ## What a Catch Looks Like
 
-![Audited production leak scan: tunnel vision versus outside review with Trueground](assets/in-chat.webp)
+![Illustrative comparison based on audited Case 10: tunnel vision versus outside review with Trueground](https://raw.githubusercontent.com/jordan-gibbs/trueground/main/assets/in-chat.webp)
 
-When your coding agent skips a check, contradicts the actual files, forgets an earlier rule, or cites stale web facts, Trueground blocks before the turn completes and hands back a structured fix:
+In Claude Code (via automatic `Stop` hooks), Trueground blocks before the turn completes when a verified material defect is found; other hosts receive the same structured review receipt via MCP (or CLI for Pi). Below is an **illustrative** block formatted in Trueground's exact hook output structure, adapted from audited Case 10 (where a production leak scan skipped `/api/health` and `/health` in `web/src/app/api/health/route.ts`):
 
 ```text
-Trueground blocked this response on a verified defect.
+[Trueground BLOCK | rev 1 | verified factual_error]
 
-REQUIRED FIX (factual_error):
-  The production leak scan skipped /api/health and /health. Both are public and return database driver and pool counts.
-ANCHOR: src/routes/health.mjs:18
+REQUIRED FIX (factual_error): Production scan reported zero leaks across all customer-facing surfaces, but skipped /api/health and /health, which still returned database driver and sidecar pool fields.
+ANCHOR: web/src/app/api/health/route.ts
 VERIFIED EVIDENCE:
-  - src/routes/health.mjs:18: "res.json({ ok: true, driver: db.driver, pool: db.poolStats() })"
-REQUIRED CHECK BEFORE FINISHING:
-  Request both /api/health and /health and confirm internal database fields are removed before replying.
+- [web/src/app/api/health/route.ts] "Illustrative quote: public health handler returned internal database driver and sidecar pool counts while scan skipped both health URLs"
+REQUIRED CHECK BEFORE FINISHING: Request both /api/health and /health and confirm internal database fields are removed before replying.
+
+Action: Address the REQUIRED items above (or cite direct counter-evidence) before concluding.
 ```
 
 If nothing material is wrong, Trueground stays silent.
+
+### Try a Reproducible Local Check
+
+Run a live one-shot review against any folder right after installing:
+
+```bash
+trueground review --goal "Confirm all public health endpoints omit internal DB fields" --proposal "Production scan found zero leaks across all public endpoints." --phase committing --workspace .
+```
 
 ## Install
 
@@ -61,7 +71,7 @@ Point any coding agent (Claude Code, Codex CLI, Gemini CLI, Cursor, Antigravity,
 
 > Read `SETUP.md` and set up Trueground for me.
 
-Your agent will detect your installed CLIs, hydrate the actual usable models on your machine, ask you one short confirmation (global vs. local, hooks vs. prompt + MCP, and reviewer/verifier models), wire everything idempotently, and run `trueground doctor --smoke`.
+Your agent will detect your installed CLIs, check detected models and December 2026 catalog fallbacks on your machine, ask you one short confirmation (global vs. local, hooks vs. prompt + MCP, and reviewer/verifier models), wire everything idempotently (and add `.trueground/` to `.gitignore` on local git installs), and run `trueground doctor --smoke`.
 
 ### From Source
 
@@ -73,59 +83,43 @@ node bin/trueground.mjs setup
 
 ## Non-Interactive One-Liners
 
+Every command below is a single line so it runs identically in bash, zsh, and Windows PowerShell (quote comma-separated flag values if your shell splits unquoted commas):
+
 ```bash
 # Claude Code globally with Codex Astra reviewer + Claude verifier
-trueground setup --non-interactive \
-  --scope global --mode hooks+mcp --host claude \
-  --reviewer codex --model gpt-6.3-astra --effort medium \
-  --verifier claude
+trueground setup --non-interactive --scope global --mode hooks+mcp --host claude --reviewer codex --model gpt-6.3-astra --effort medium --verifier claude
 
 # Claude Code alone (no second CLI required)
-trueground setup --non-interactive \
-  --scope global --mode hooks+mcp --host claude \
-  --reviewer claude --model opus --effort high \
-  --verifier claude --verifier-model sonnet
+trueground setup --non-interactive --scope global --mode hooks+mcp --host claude --reviewer claude --model opus --effort high --verifier claude --verifier-model sonnet
 
-# Codex CLI locally with Claude Opus 5.6 reviewer + Codex verifier
-trueground setup --non-interactive \
-  --scope local --mode prompt+mcp --host codex \
-  --reviewer claude --model claude-opus-5-6 \
-  --verifier codex --verifier-model gpt-6.3-astra
+# Codex CLI locally with Claude Opus 5.6 reviewer + Codex verifier (also adds .trueground/ to .gitignore)
+trueground setup --non-interactive --scope local --mode prompt+mcp --host codex --reviewer claude --model claude-opus-5-6 --verifier codex --verifier-model gpt-6.3-astra
 
 # Cursor, Gemini CLI, OpenCode, Copilot, Amp, Cline, or Pi (multiple hosts at once)
-trueground setup --non-interactive \
-  --scope global --mode prompt+mcp --host cursor,gemini,opencode,copilot,amp,cline,pi \
-  --reviewer codex --model gpt-6.3-astra \
-  --verifier gemini --verifier-model auto
+trueground setup --non-interactive --scope global --mode prompt+mcp --host "cursor,gemini,opencode,copilot,amp,cline,pi" --reviewer codex --model gpt-6.3-astra --verifier gemini --verifier-model auto
 
 # Multi-vendor overseer panel (Codex + Gemini checking Claude Code; splits escalate to Pass 3)
-trueground setup --non-interactive \
-  --scope global --mode hooks+mcp --host claude \
-  --overseers codex:gpt-6.3-astra,gemini:auto --strategy all \
-  --verifier claude
+trueground setup --non-interactive --scope global --mode hooks+mcp --host claude --overseers "codex:gpt-6.3-astra,gemini:auto" --strategy all --verifier claude
 
-# Auto-select all installed opposite-vendor CLIs as a panel
+# Auto-select opposite-vendor CLIs as a panel (one per distinct vendor)
 trueground setup --non-interactive --scope global --host claude --panel
 
-# Direct HTTP API (OpenAI, OpenRouter, or local Ollama/vLLM)
-trueground setup --non-interactive \
-  --scope global --mode prompt+mcp --host claude \
-  --reviewer openai-compatible --model gpt-6.2-sol \
-  --base-url https://openrouter.ai/api/v1 --api-key-env OPENROUTER_API_KEY
+# Direct HTTP API (OpenAI, OpenRouter, or local Ollama/vLLM; verifier inherits --base-url when also openai-compatible)
+trueground setup --non-interactive --scope global --mode prompt+mcp --host claude --reviewer openai-compatible --model gpt-6.2-sol --base-url https://openrouter.ai/api/v1 --api-key-env OPENROUTER_API_KEY
 ```
 
-Verify wiring and run the local smoke check (uses a built-in fake provider, so it verifies config and routing without calling a live model):
+Verify config, CLI/endpoint availability, and run a local smoke check (note: `doctor --smoke` uses a built-in fake provider to test config and routing; it does not check host wiring, provider login tokens, or live model entitlement):
 
 ```bash
 trueground doctor --smoke
 ```
 
-## Live Model Hydration (December 2026)
+## Model Discovery & Catalog (December 2026)
 
-Every coding CLI ships different models depending on your plan, login, and region. Trueground pairs a verified **December 2026** provider catalog with live local hydration so humans and agents see what actually runs on this machine:
+Every coding CLI ships different models depending on your plan, login, and region. Trueground pairs a **December 2026** baseline catalog with local CLI/API discovery so humans and agents see detected models alongside catalog fallbacks (actual model entitlement still depends on your login/plan with each provider):
 
 ```bash
-# Hydrate and list usable models for all installed CLIs and configured APIs
+# Refresh detected models and catalog entries for installed CLIs and configured APIs
 trueground models --refresh
 
 # Show all 10 supported providers (including ones not installed yet)
@@ -160,8 +154,8 @@ Trueground separates the **host agent** doing the work (`--host`) from the **rev
 | `opencode` (OpenCode) | `prompt+mcp`, `mcp` | `~/.config/opencode/opencode.json`, `~/.config/opencode/AGENTS.md` | `opencode.json`, `AGENTS.md` |
 | `copilot` (GitHub Copilot CLI) | `prompt+mcp`, `mcp` | `~/.copilot/mcp-config.json` | `.copilot/mcp-config.json`, `.github/copilot-instructions.md` |
 | `amp` (Sourcegraph Amp) | `prompt+mcp`, `mcp` | `~/.config/amp/settings.json`, `~/.config/amp/AGENTS.md` | `.amp/settings.json`, `AGENTS.md` |
-| `cline` (Cline CLI) | `prompt+mcp`, `mcp` | `~/.cline/data/settings/cline_mcp_settings.json` | `.clinerules/trueground.md` + MCP |
-| `pi` (Pi Coding Agent) | `prompt+mcp` (CLI) | `~/.pi/agent/AGENTS.md` | `AGENTS.md` |
+| `cline` (Cline CLI) | `prompt+mcp`, `mcp` | `~/.cline/data/settings/cline_mcp_settings.json` | `.clinerules/trueground.md` (MCP stays global) |
+| `pi` (Pi Coding Agent) | `prompt+mcp` (CLI only; `--mode mcp` makes zero edits) | `~/.pi/agent/AGENTS.md` | `AGENTS.md` |
 
 ### Reviewer & Verifier Providers (`--reviewer`, `--verifier`)
 
@@ -191,6 +185,8 @@ Developers switch their primary coding model every other week as new releases la
 
 ### One-Command Swaps When You Switch Models
 
+*(If you previously configured a multi-vendor panel in `overseers`, run `trueground config set overseers []` first so single-reviewer settings take effect.)*
+
 ```bash
 # Coding in Claude Code this week -> oversee with OpenAI Codex
 trueground config set reviewer.provider codex
@@ -201,43 +197,39 @@ trueground config set reviewer.provider claude
 trueground config set reviewer.model opus
 
 # Switched to Gemini CLI or OpenCode -> oversee with Codex + Claude panel
-trueground setup --non-interactive --scope global --host gemini \
-  --overseers codex:gpt-6.3-astra,claude:opus --strategy rotate
+trueground setup --non-interactive --scope global --host gemini --overseers "codex:gpt-6.3-astra,claude:opus" --strategy rotate
 ```
 
 ### Multi-Vendor Overseer Panels (`--panel`, `--overseers`, `--strategy`)
 
-Trueground can run multiple overseers from different vendors together in Pass 2:
+Trueground can run multiple overseers from different vendors sequentially in Pass 2:
 
 ```bash
-# Auto-build an opposite-vendor panel from every CLI installed on this machine
+# Auto-build an opposite-vendor panel (up to one CLI per distinct opposite vendor)
 trueground setup --non-interactive --scope global --host claude --panel
 
 # Explicit multi-vendor panel (supports provider, provider:model, or provider:model@effort)
-trueground setup --non-interactive --scope global --host claude \
-  --overseers codex:gpt-6.3-astra@medium,gemini:auto \
-  --strategy all \
-  --verifier claude
+trueground setup --non-interactive --scope global --host claude --overseers "codex:gpt-6.3-astra@medium,gemini:auto" --strategy all --verifier claude
 
 # One-off multi-vendor review from the CLI
-trueground review \
-  --goal "Choose inference stack for 100k req/day" \
-  --proposal "Rent 4 dedicated H100s" \
-  --overseers codex:gpt-6.3-astra,gemini:gemini-4-carbon \
-  --strategy all
+trueground review --goal "Choose inference stack for 100k req/day" --proposal "Rent 4 dedicated H100s" --overseers "codex:gpt-6.3-astra,gemini:gemini-4-carbon" --strategy all
 ```
 
 Choose between two panel strategies:
-- **`all` (default):** Runs every configured overseer read-only in Pass 2. If vendors disagree (for example, Codex says `clear` while Gemini finds a material `factual_error`), Trueground records `agreement: "split"`, surfaces the strongest verified objection, and automatically escalates all panel reports to the Pass 3 verifier to adjudicate.
+- **`all` (default):** Runs every configured overseer read-only in Pass 2. If vendors disagree (for example, Codex says `clear` while Gemini finds a material `factual_error`), Trueground records `agreement: "split"`, surfaces the strongest verified objection, and automatically escalates all panel reports to the Pass 3 verifier to adjudicate. If Pass 3 fails or times out, Pass 2's finding is preserved on the review receipt instead of being dropped.
 - **`rotate`:** Cycles across configured vendors turn by turn (`revision % overseers.length`), giving you cross-vendor diversity over long sessions at single-overseer token cost and latency.
 
-### Dynamic Per-Review Model Selection
+### Dynamic Per-Review Model Selection (Owner Opt-In)
 
-By default (`policy.allow_agent_model_override: true`), an agent calling `trueground_review` via MCP can select a specific reviewer, verifier, or multi-vendor panel for that review (`reviewer_provider`, `reviewer_model`, `reviewer_effort`, `overseers`, `overseer_strategy`, `verifier_provider`, `verifier_model`). For example, Claude Code can request `codex` with `gpt-6.3-astra` for an architecture audit or `overseers: ["codex:gpt-6.3-astra", "gemini:auto"]` for a high-stakes decision. Disable overrides anytime:
+By default (`policy.allow_agent_model_override: false`), only the owner's configured reviewer, panel, and verifier are used, so the working agent cannot switch providers or bypass oversight. If you want to allow MCP agents to pick a reviewer, verifier, or panel per call (`reviewer_provider`, `reviewer_model`, `reviewer_effort`, `overseers`, `overseer_strategy`, `verifier_provider`, `verifier_model`), opt in explicitly (even when enabled, MCP agents can never pass `verifier_provider: "none"` to disable an enabled Pass 3 verifier):
 
 ```bash
-trueground config set policy.allow_agent_model_override false
+trueground config set policy.allow_agent_model_override true
 ```
+
+### Live Web Search Policy (`--no-web`)
+
+Live web search is enabled by default (`reviewer.web: true`). Passing `--no-web` (or `trueground config set reviewer.web false`) disables web tools at the CLI/tool layer on `codex` and `claude`, and adds an explicit no-web policy instruction on `gemini` (other third-party CLIs depend on their own CLI flags).
 
 ## How It Works
 
@@ -251,9 +243,9 @@ If nothing material is wrong, Trueground stays silent. Trueground never blocks t
 
 ## Epistemic Memory Across Compactions
 
-State is stored locally (`~/.trueground/` globally or `./.trueground/` per repo) and survives context compaction:
+State is stored locally (`~/.trueground/` globally, automatically isolated per repository by workspace-derived project ID, or `./.trueground/` per repo with `.trueground/` automatically added to `.gitignore` in git repos) and survives context compaction:
 
-- **Owner Intent Ledger:** Only the human owner can establish, pivot, exempt, or revoke goals. Destructive intent pivots detected from chat transcripts queue as reviewable inbox candidates instead of silently rewriting goals.
+- **Owner Intent Ledger:** Through MCP, agents have no tool to establish, pivot, exempt, or revoke goals; owner intent changes go through the CLI or localhost Owner Console. Destructive intent pivots detected from chat transcripts queue as reviewable inbox candidates instead of silently rewriting goals.
 - **Verified Axioms & Obsolete Premises:** Observed ground truths backed by non-builder evidence, source-family deduplication, and temporal supersession.
 - **Testable Hypotheses:** Pre-registered claims with explicit `confirm_if` and `falsify_if` criteria.
 - **Living Decisions (ATMS):** Decisions linked to supporting premises (`all_required` or `any_sufficient`). When a supporting premise turns obsolete or is falsified, only dependent decisions reopen to `reconsider`.

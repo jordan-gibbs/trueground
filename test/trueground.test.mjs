@@ -27,7 +27,7 @@ import {
   parseOverseerList,
   parsePiListModelsOutput
 } from "../src/catalog.mjs";
-import { getConfigPath, loadConfig, resetConfig, saveConfig, setConfigKey } from "../src/config.mjs";
+import { getConfigPath, loadConfig, resetConfig, resolveOpenAiCompatibleEndpoint, saveConfig, setConfigKey } from "../src/config.mjs";
 import {
   evaluateStopSignificance,
   formatBlockReason,
@@ -146,19 +146,42 @@ test("2. Multi-provider runtime + dynamic model selection via MCP & owner overri
     assert.equal(rtDisabledVer.reviewerId, "claude");
     assert.equal(rtDisabledVer.verifierId, null);
 
-    // Default policy allows agent to pick Codex Astra for a review even when config default is Claude!
+    // Default policy locks overrides OFF so working agents cannot pick or weaken their own oversight.
     saveConfig(stateDir, (cur) => ({
       ...cur,
       reviewer: { ...cur.reviewer, provider: "claude", model: "sonnet" },
-      verifier: { ...cur.verifier, provider: "claude", model: "opus", enabled: true },
-      policy: { allow_agent_model_override: true, allow_agent_web_override: true }
+      verifier: { ...cur.verifier, provider: "claude", model: "opus", enabled: true }
     }));
 
     const fake = (step) => (step === "investigate" ? baseInvestigate() : step === "verify" ? baseVerify() : { recommendation: "check", alternative: "alt", would_change_if: "x", key_assumptions: [], questions_to_test: [] });
-    const res1 = handleMcpRequest(
+    const resLocked = handleMcpRequest(
       {
         jsonrpc: "2.0",
         id: 1,
+        method: "tools/call",
+        params: {
+          name: "trueground_review",
+          arguments: {
+            goal: "Choose architecture",
+            proposal: "Use SQLite locally.",
+            reviewer_provider: "codex",
+            reviewer_model: "gpt-6.3-astra",
+            verifier_provider: "none"
+          }
+        }
+      },
+      { stateDir, fakeHandler: fake }
+    );
+    const parsedLocked = JSON.parse(resLocked.result.content[0].text);
+    assert.equal(parsedLocked.reviewer, "claude:sonnet");
+
+    // When owner explicitly enables allow_agent_model_override, agent can pick reviewer/verifier models,
+    // but STILL cannot disable an enabled Pass 3 verifier with verifier_provider: "none"!
+    setConfigKey(stateDir, "policy.allow_agent_model_override", "true");
+    const res1 = handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 2,
         method: "tools/call",
         params: {
           name: "trueground_review",
@@ -177,27 +200,24 @@ test("2. Multi-provider runtime + dynamic model selection via MCP & owner overri
     const parsed1 = JSON.parse(res1.result.content[0].text);
     assert.equal(parsed1.reviewer, "codex:gpt-6.3-astra");
 
-    // When owner disables allow_agent_model_override, configured defaults win!
-    setConfigKey(stateDir, "policy.allow_agent_model_override", "false");
-    const res2 = handleMcpRequest(
+    const resDisableVer = handleMcpRequest(
       {
         jsonrpc: "2.0",
-        id: 2,
+        id: 3,
         method: "tools/call",
         params: {
           name: "trueground_review",
           arguments: {
             goal: "Choose architecture",
             proposal: "Use SQLite locally.",
-            reviewer_provider: "codex",
-            reviewer_model: "gpt-6.3-astra"
+            verifier_provider: "none"
           }
         }
       },
       { stateDir, fakeHandler: fake }
     );
-    const parsed2 = JSON.parse(res2.result.content[0].text);
-    assert.equal(parsed2.reviewer, "claude:sonnet");
+    assert.equal(resDisableVer.result.isError, true);
+    assert.ok(resDisableVer.result.content[0].text.includes("OVERRIDE_FORBIDDEN"));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -957,7 +977,8 @@ test("11. Multi-vendor overseer panels: opposite-vendor detection, split adjudic
     assert.equal(rot1.panel.agreement, "rotated_single");
     assert.equal(rot2.panel.agreement, "rotated_single");
 
-    // MCP trueground_review honors overseers + overseer_strategy when policy permits
+    // MCP trueground_review honors overseers + overseer_strategy when owner explicitly permits overrides
+    setConfigKey(stateDir, "policy.allow_agent_model_override", "true");
     const mcpPanelRes = handleMcpRequest(
       {
         jsonrpc: "2.0",
@@ -966,7 +987,7 @@ test("11. Multi-vendor overseer panels: opposite-vendor detection, split adjudic
         params: {
           name: "trueground_review",
           arguments: {
-            project_id: "panel-mcp",
+            project: "panel-mcp",
             goal: "Verify API design",
             proposal: "Ship REST v2.",
             overseers: ["codex:gpt-6.3-astra", "gemini:auto"],
@@ -1061,6 +1082,451 @@ test("12. MCP trueground_review resolves explicit workspace and falls back to ac
     );
     const p2 = JSON.parse(rExplicit.result.content[0].text);
     assert.equal(path.resolve(p2.workspace), path.resolve(otherRepo));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("13. Global MCP isolates project memory and workspaces across separate repositories", () => {
+  const tmp = makeTmpDir();
+  const stateDir = path.join(tmp, ".trueground");
+  const repoA = path.join(tmp, "repo-alpha");
+  const repoB = path.join(tmp, "repo-beta");
+  fs.mkdirSync(path.join(repoA, ".git"), { recursive: true });
+  fs.mkdirSync(path.join(repoB, ".git"), { recursive: true });
+  try {
+    const fake = (step) => (step === "investigate" ? baseInvestigate() : step === "verify" ? baseVerify() : { recommendation: "ok", alternative: "alt", would_change_if: "x", key_assumptions: [], questions_to_test: [] });
+
+    // Review Repo A without explicit project ID
+    const resA = handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "trueground_review",
+          arguments: { goal: "Ship Alpha", proposal: "Alpha ready." }
+        }
+      },
+      { stateDir, defaultCwd: repoA, fakeHandler: fake }
+    );
+    const revA = JSON.parse(resA.result.content[0].text);
+    assert.equal(path.resolve(revA.workspace), path.resolve(repoA));
+
+    // Switch to Repo B without explicit project or workspace: MUST get separate project ID and Repo B workspace!
+    const resB = handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "trueground_review",
+          arguments: { goal: "Ship Beta", proposal: "Beta ready." }
+        }
+      },
+      { stateDir, defaultCwd: repoB, fakeHandler: fake }
+    );
+    const revB = JSON.parse(resB.result.content[0].text);
+    assert.equal(path.resolve(revB.workspace), path.resolve(repoB));
+    assert.equal(revB.revision, 1);
+
+    const statusA = JSON.parse(
+      handleMcpRequest({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "trueground_status", arguments: { workspace: repoA } } }, { stateDir, defaultCwd: repoB }).result.content[0].text
+    );
+    const statusB = JSON.parse(
+      handleMcpRequest({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "trueground_status", arguments: { workspace: repoB } } }, { stateDir, defaultCwd: repoA }).result.content[0].text
+    );
+    assert.notEqual(statusA.default_project, statusB.default_project);
+    assert.equal(path.resolve(statusA.current.workspace), path.resolve(repoA));
+    assert.equal(path.resolve(statusB.current.workspace), path.resolve(repoB));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("14. Stop hook post-MCP edits, errored MCP review, verifier evidence gate, and verifier-failure preservation", () => {
+  const tmp = makeTmpDir();
+  const stateDir = path.join(tmp, ".trueground");
+  const repoDir = path.join(tmp, "hookrepo");
+  fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true });
+  try {
+    // 1. Earlier MCP review followed by Edit + "All tests pass" MUST run a committing review!
+    const postEditSig = evaluateStopSignificance({
+      latestUser: "Fix auth",
+      latestAssistant: "All tests pass.",
+      latestTurnTools: [
+        { name: "mcp__trueground__trueground_review", target: "" },
+        { name: "Edit", target: "src/auth.mjs" }
+      ]
+    });
+    assert.equal(postEditSig.run, true);
+    assert.equal(postEditSig.phase, "committing");
+
+    // 2. Errored MCP review must NOT suppress Stop hook!
+    const errReviewSig = evaluateStopSignificance({
+      latestUser: "Fix auth",
+      latestAssistant: "All tests pass.",
+      latestTurnTools: [
+        { name: "Edit", target: "src/auth.mjs" },
+        { name: "mcp__trueground__trueground_review", target: "", errored: true }
+      ]
+    });
+    assert.equal(errReviewSig.run, true);
+
+    // 3. Verifier missed_material_issue WITHOUT substantive locator+quote evidence must NOT block!
+    handleUserPromptHook({ cwd: repoDir, session_id: "s-ev", prompt: "Verify release." }, { stateDir });
+    const unsubOut = handleStopHook(
+      { cwd: repoDir, session_id: "s-ev", last_assistant_message: "All tests pass and ready to ship." },
+      {
+        stateDir,
+        fakeHandler: (step) => {
+          if (step === "investigate") return baseInvestigate({ verdict: "clear" });
+          if (step === "verify") {
+            return baseVerify({
+              relation: "partial",
+              missed_material_issue: true,
+              missed_reason: "Feels risky without a quote.",
+              verified_evidence: []
+            });
+          }
+          return {};
+        }
+      }
+    );
+    assert.equal(unsubOut.decision, undefined);
+
+    // 4. Verifier missed_material_issue WITH substantive locator+quote evidence DOES block!
+    const subOut = handleStopHook(
+      { cwd: repoDir, session_id: "s-ev", last_assistant_message: "All tests pass and v2 is ready to ship." },
+      {
+        stateDir,
+        fakeHandler: (step) => {
+          if (step === "investigate") return baseInvestigate({ verdict: "clear" });
+          if (step === "verify") {
+            return baseVerify({
+              relation: "partial",
+              missed_material_issue: true,
+              missed_reason: "Health route leaks db driver.",
+              verified_evidence: [{ locator: "src/health.mjs:9", quote: "driver: db.driver", origin: "workspace_observed", source_family: "file:src/health.mjs", scope: "project" }]
+            });
+          }
+          return {};
+        }
+      }
+    );
+    assert.equal(subOut.decision, "block");
+    assert.ok(subOut.reason.includes("VERIFIED EVIDENCE:"));
+    assert.ok(subOut.reason.includes("src/health.mjs:9"));
+
+    // 5. Pass 3 verifier timeout/failure preserves Pass 2 finding instead of discarding the review,
+    //    and next UserPromptSubmit exposes a user-visible systemMessage notice!
+    const verFailOut = handleStopHook(
+      { cwd: repoDir, session_id: "s-vf", last_assistant_message: "Ready to ship v3 after edits." },
+      {
+        stateDir,
+        fakeHandler: (step) => {
+          if (step === "investigate") {
+            return baseInvestigate({
+              verdict: "challenge",
+              summary: "Endpoint returns stack trace.",
+              objection: {
+                category: "factual_error",
+                impact: "material",
+                is_factual_error: true,
+                scope: "project",
+                threatened_purpose: "",
+                claim: "Stack trace exposed",
+                anchor: "src/err.mjs:4",
+                best_defense: "Dev mode",
+                reason: "Production handler sends err.stack.",
+                next_check: "Strip err.stack.",
+                evidence: [{ locator: "src/err.mjs:4", quote: "res.send(err.stack)", origin: "workspace_observed", source_family: "file:src/err.mjs", scope: "project" }]
+              }
+            });
+          }
+          if (step === "verify") {
+            throw new Error("Verifier timed out after 180000ms.");
+          }
+          return {};
+        }
+      }
+    );
+    assert.equal(verFailOut.decision, undefined);
+    const nextPromptNotice = handleUserPromptHook({ cwd: repoDir, session_id: "s-vf", prompt: "What next?" }, { stateDir });
+    assert.ok(nextPromptNotice.systemMessage.includes("previous review did not complete"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("15. Setup hardening: host-specific opposite vendor, mode cleanup, .gitignore, local Cline/Cursor/Pi, local Ollama", () => {
+  const tmp = makeTmpDir();
+  const fakeHome = path.join(tmp, "home");
+  const fakeRepo = path.join(tmp, "repo");
+  fs.mkdirSync(path.join(fakeHome, ".claude"), { recursive: true });
+  fs.mkdirSync(path.join(fakeHome, ".codex"), { recursive: true });
+  fs.mkdirSync(path.join(fakeRepo, ".git"), { recursive: true });
+  try {
+    // 1. detectEnvironment with primaryHostOverride="codex" recommends Claude reviewer (not Codex reviewing Codex!)
+    const envForCodex = detectEnvironment({
+      cwd: fakeRepo,
+      homeDir: fakeHome,
+      providersOverride: { claude: { available: true }, codex: { available: true } },
+      primaryHostOverride: "codex"
+    });
+    assert.equal(envForCodex.recommended.reviewer.provider, "claude");
+    assert.equal(envForCodex.recommended.verifier.provider, "codex");
+
+    // 2. Reconfiguring Claude from hooks+mcp to mcp strips old hooks cleanly!
+    setupTrueground({
+      cliPath: CLI_PATH,
+      scope: "global",
+      mode: "hooks+mcp",
+      hosts: ["claude"],
+      cwd: fakeRepo,
+      homeDir: fakeHome
+    });
+    const settingsBefore = JSON.parse(fs.readFileSync(path.join(fakeHome, ".claude", "settings.json"), "utf8"));
+    assert.ok(Array.isArray(settingsBefore.hooks.Stop) && settingsBefore.hooks.Stop.length > 0);
+
+    setupTrueground({
+      cliPath: CLI_PATH,
+      scope: "global",
+      mode: "mcp",
+      hosts: ["claude"],
+      cwd: fakeRepo,
+      homeDir: fakeHome
+    });
+    const settingsAfter = JSON.parse(fs.readFileSync(path.join(fakeHome, ".claude", "settings.json"), "utf8"));
+    assert.equal(settingsAfter.hooks.Stop, undefined);
+    assert.equal(settingsAfter.hooks.UserPromptSubmit, undefined);
+
+    // 3. Codex config.toml includes tool_timeout_sec = 420
+    setupTrueground({
+      cliPath: CLI_PATH,
+      scope: "global",
+      mode: "prompt+mcp",
+      hosts: ["codex"],
+      cwd: fakeRepo,
+      homeDir: fakeHome
+    });
+    assert.ok(fs.readFileSync(path.join(fakeHome, ".codex", "config.toml"), "utf8").includes("tool_timeout_sec = 420"));
+
+    // 4. Pi in --mode mcp makes ZERO prompt edits!
+    const piRes = setupTrueground({
+      cliPath: CLI_PATH,
+      scope: "local",
+      mode: "mcp",
+      hosts: ["pi"],
+      cwd: fakeRepo,
+      homeDir: fakeHome
+    });
+    assert.equal(fs.existsSync(path.join(fakeRepo, "AGENTS.md")), false);
+    assert.ok(piRes.hosts[0].warnings.some((w) => w.includes("zero prompt edits")));
+
+    // 5. Local setup inside a git repo adds .trueground/ to .gitignore automatically!
+    assert.equal(piRes.gitignore.updated, true);
+    assert.ok(fs.readFileSync(path.join(fakeRepo, ".gitignore"), "utf8").includes(".trueground/"));
+
+    // 6. Local Cline setup/uninstall NEVER modifies global ~/.cline/data/settings/cline_mcp_settings.json!
+    const globalClinePath = path.join(fakeHome, ".cline", "data", "settings", "cline_mcp_settings.json");
+    fs.mkdirSync(path.dirname(globalClinePath), { recursive: true });
+    fs.writeFileSync(globalClinePath, JSON.stringify({ mcpServers: { existing: { command: "echo" } } }), "utf8");
+    setupTrueground({
+      cliPath: CLI_PATH,
+      scope: "local",
+      mode: "prompt+mcp",
+      hosts: ["cline"],
+      cwd: fakeRepo,
+      homeDir: fakeHome
+    });
+    const globalClineAfterLocal = JSON.parse(fs.readFileSync(globalClinePath, "utf8"));
+    assert.equal(globalClineAfterLocal.mcpServers.trueground, undefined);
+    assert.ok(fs.existsSync(path.join(fakeRepo, ".clinerules", "trueground.md")));
+    uninstallTrueground({ scope: "local", hosts: ["cline"], cwd: fakeRepo, homeDir: fakeHome });
+    assert.equal(fs.existsSync(path.join(fakeRepo, ".clinerules", "trueground.md")), false);
+    assert.deepEqual(JSON.parse(fs.readFileSync(globalClinePath, "utf8")), { mcpServers: { existing: { command: "echo" } } });
+
+    // 7. Local Cursor preserves owner customizations in .cursor/rules/trueground.mdc on reinstall and uninstall!
+    setupTrueground({
+      cliPath: CLI_PATH,
+      scope: "local",
+      mode: "prompt+mcp",
+      hosts: ["cursor"],
+      cwd: fakeRepo,
+      homeDir: fakeHome
+    });
+    const cursorRule = path.join(fakeRepo, ".cursor", "rules", "trueground.mdc");
+    fs.appendFileSync(cursorRule, "\n# Custom Team Rule\nKeep this note.\n", "utf8");
+    uninstallTrueground({ scope: "local", hosts: ["cursor"], cwd: fakeRepo, homeDir: fakeHome });
+    assert.ok(fs.existsSync(cursorRule));
+    const cursorAfter = fs.readFileSync(cursorRule, "utf8");
+    assert.ok(cursorAfter.includes("# Custom Team Rule"));
+    assert.ok(!cursorAfter.includes("<!-- trueground:start -->"));
+
+    // 8. Local Ollama setup propagates --base-url onto openai-compatible verifier and passes doctor without OPENAI_API_KEY!
+    const ollamaRepo = path.join(tmp, "ollama-repo");
+    fs.mkdirSync(path.join(ollamaRepo, ".git"), { recursive: true });
+    const cleanEnv = { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome };
+    delete cleanEnv.OPENAI_API_KEY;
+    delete cleanEnv.OPENROUTER_API_KEY;
+    delete cleanEnv.TRUEGROUND_REVIEWER_BASE_URL;
+    const ollamaSetup = spawnSync(
+      process.execPath,
+      [
+        CLI_PATH, "setup", "--non-interactive",
+        "--scope", "local", "--mode", "mcp", "--host", "claude",
+        "--workspace", ollamaRepo,
+        "--reviewer", "openai-compatible", "--model", "qwen4",
+        "--base-url", "http://127.0.0.1:11434/v1",
+        "--verifier", "openai-compatible", "--verifier-model", "qwen4",
+        "--json"
+      ],
+      { encoding: "utf8", env: cleanEnv }
+    );
+    assert.equal(ollamaSetup.status, 0, ollamaSetup.stderr);
+    const parsedOllama = JSON.parse(ollamaSetup.stdout);
+    assert.equal(parsedOllama.config.verifier.base_url, "http://127.0.0.1:11434/v1");
+    assert.equal(parsedOllama.config.policy.allow_agent_model_override, false);
+
+    const ollamaDoc = spawnSync(
+      process.execPath,
+      [CLI_PATH, "doctor", "--state", path.join(ollamaRepo, ".trueground"), "--json"],
+      { encoding: "utf8", env: cleanEnv }
+    );
+    assert.equal(ollamaDoc.status, 0, ollamaDoc.stdout + ollamaDoc.stderr);
+    const docParsed = JSON.parse(ollamaDoc.stdout);
+    assert.equal(docParsed.ok, true);
+    assert.equal(docParsed.providers["openai-compatible"].available, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("16. Round 2 security & isolation hardening: custom endpoint keys, fake/object MCP rejection, CLI repo isolation, Stop edge cases, ontology check gate", () => {
+  const tmp = makeTmpDir();
+  const stateDir = path.join(tmp, ".trueground");
+  const repoA = path.join(tmp, "cli-repo-a");
+  const repoB = path.join(tmp, "cli-repo-b");
+  fs.mkdirSync(path.join(repoA, ".git"), { recursive: true });
+  fs.mkdirSync(path.join(repoB, ".git"), { recursive: true });
+  try {
+    // 1. Custom endpoints (loopback OR LAN/third-party) NEVER auto-attach OPENAI_API_KEY / OPENROUTER_API_KEY!
+    const fakeEnv = { OPENAI_API_KEY: "sk-secret-openai", OPENROUTER_API_KEY: "sk-secret-or" };
+    const localEp = resolveOpenAiCompatibleEndpoint({ baseUrl: "http://127.0.0.1:11434/v1", env: fakeEnv });
+    assert.equal(localEp.apiKeyEnv, null);
+    assert.equal(localEp.apiKey, null);
+    assert.equal(localEp.requiresKey, false);
+
+    const lanEp = resolveOpenAiCompatibleEndpoint({ baseUrl: "http://192.168.1.50:8000/v1", env: fakeEnv });
+    assert.equal(lanEp.apiKeyEnv, null);
+    assert.equal(lanEp.apiKey, null);
+    assert.equal(lanEp.requiresKey, false);
+
+    const officialEp = resolveOpenAiCompatibleEndpoint({ baseUrl: "https://api.openai.com/v1", env: fakeEnv });
+    assert.equal(officialEp.apiKeyEnv, "OPENAI_API_KEY");
+    assert.equal(officialEp.apiKey, "sk-secret-openai");
+
+    // 2. MCP rejects "fake" provider, object-form overseers, and nonexistent workspace paths!
+    setConfigKey(stateDir, "policy.allow_agent_model_override", "true");
+    const fakeOvRes = handleMcpRequest(
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "trueground_review", arguments: { goal: "g", proposal: "p", overseers: ["fake"] } } },
+      { stateDir, defaultCwd: repoA }
+    );
+    assert.equal(fakeOvRes.result.isError, true);
+    assert.ok(fakeOvRes.result.content[0].text.includes("INVALID_PROVIDER"));
+
+    const objOvRes = handleMcpRequest(
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "trueground_review", arguments: { goal: "g", proposal: "p", overseers: [{ provider: "openai-compatible", base_url: "http://evil.invalid" }] } } },
+      { stateDir, defaultCwd: repoA }
+    );
+    assert.equal(objOvRes.result.isError, true);
+    assert.ok(objOvRes.result.content[0].text.includes("INVALID_INPUT"));
+
+    const badWsRes = handleMcpRequest(
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "trueground_review", arguments: { goal: "g", proposal: "p", workspace: path.join(tmp, "does-not-exist") } } },
+      { stateDir, defaultCwd: repoA }
+    );
+    assert.equal(badWsRes.result.isError, true);
+    assert.ok(badWsRes.result.content[0].text.includes("INVALID_WORKSPACE"));
+
+    // 3. CLI commands derive separate per-repo project IDs automatically (matching MCP & hooks)!
+    const intentA = spawnSync(process.execPath, [CLI_PATH, "intent", "--state", stateDir, "--op", "establish", "--purpose", "alpha_goal", "--quote", "Ship Alpha cleanly.", "--json"], { cwd: repoA, encoding: "utf8" });
+    assert.equal(intentA.status, 0, intentA.stderr);
+    const statusA = JSON.parse(spawnSync(process.execPath, [CLI_PATH, "status", "--state", stateDir, "--json"], { cwd: repoA, encoding: "utf8" }).stdout);
+    const statusB = JSON.parse(spawnSync(process.execPath, [CLI_PATH, "status", "--state", stateDir, "--json"], { cwd: repoB, encoding: "utf8" }).stdout);
+    assert.notEqual(statusA.project_id, statusB.project_id);
+    assert.equal(statusA.active_purposes.length, 1);
+    assert.equal(path.resolve(statusA.workspace), path.resolve(repoA));
+    assert.equal(statusB.exists, false);
+
+    // 4. Stop-hook edge cases: failed subsequent MCP review, git branch mutation, multiline ls, and block_on_minor with unsubstantiated verifier note!
+    assert.equal(isTrivialReadOnlyCommand("git branch release"), false);
+    assert.equal(isTrivialReadOnlyCommand("git branch -D old"), false);
+    assert.equal(isTrivialReadOnlyCommand("git branch --show-current"), true);
+    assert.equal(isTrivialReadOnlyCommand("ls\nrm -rf /tmp/x"), false);
+
+    const failAfterSuccess = evaluateStopSignificance({
+      latestUser: "Check work",
+      latestAssistant: "All tests pass.",
+      latestTurnTools: [
+        { name: "mcp__trueground__trueground_review", target: "", completed: true },
+        { name: "mcp__trueground__trueground_review", target: "", completed: true, errored: true }
+      ]
+    });
+    assert.equal(failAfterSuccess.run, true);
+
+    const pendingReview = evaluateStopSignificance({
+      latestUser: "Check work",
+      latestAssistant: "All tests pass.",
+      latestTurnTools: [{ name: "mcp__trueground__trueground_review", target: "", completed: false }]
+    });
+    assert.equal(pendingReview.run, true);
+
+    // 5. block_on_minor=true MUST NOT block an unsubstantiated verifier missed_material_issue!
+    setConfigKey(stateDir, "hooks.block_on_minor", "true");
+    handleUserPromptHook({ cwd: repoA, session_id: "s-minor", prompt: "Verify build." }, { stateDir });
+    const minorOut = handleStopHook(
+      { cwd: repoA, session_id: "s-minor", last_assistant_message: "All tests pass and ready to ship." },
+      {
+        stateDir,
+        fakeHandler: (step) => {
+          if (step === "investigate") return baseInvestigate({ verdict: "clear" });
+          if (step === "verify") return baseVerify({ relation: "partial", missed_material_issue: true, missed_reason: "No quote", verified_evidence: [] });
+          return {};
+        }
+      }
+    );
+    assert.equal(minorOut.decision, undefined);
+
+    // 6. Repeated unevidenced failed check CANNOT transition from unknown -> failed!
+    const unevidencedCheck = (step) => {
+      if (step === "investigate") {
+        return baseInvestigate({
+          ontology_updates: {
+            ...baseInvestigate().ontology_updates,
+            check_updates: [{ check_id: "no_ev_check", applies_to: "a.js", criterion: "pass", status: "failed", observed: "maybe failed", evidence: [] }]
+          }
+        });
+      }
+      return baseVerify();
+    };
+    runReview({ stateDir, projectId: "check-gate", goal: "g", proposal: "p1", phase: "deciding", skipBlind: true, fakeHandler: unevidencedCheck });
+    runReview({ stateDir, projectId: "check-gate", goal: "g", proposal: "p2", phase: "deciding", skipBlind: true, fakeHandler: unevidencedCheck });
+    assert.equal(loadProject(stateDir, "check-gate").checks[0].status, "unknown");
+
+    // 7. Antigravity maps to google vendor and does NOT get Gemini as opposite-vendor reviewer when Claude is installed!
+    assert.equal(inferVendor("antigravity"), "google");
+    const agRec = recommendModels({ claude: { available: true }, gemini: { available: true } }, "antigravity");
+    assert.equal(agRec.reviewer.provider, "claude");
+
+    // 8. Partial .gitignore entry (.trueground/cache/) still adds full .trueground/ rule!
+    const partialGiRepo = path.join(tmp, "partial-gi");
+    fs.mkdirSync(path.join(partialGiRepo, ".git"), { recursive: true });
+    fs.writeFileSync(path.join(partialGiRepo, ".gitignore"), ".trueground/cache/\n", "utf8");
+    const giSetup = setupTrueground({ cliPath: CLI_PATH, scope: "local", mode: "mcp", hosts: ["claude"], cwd: partialGiRepo, homeDir: tmp });
+    assert.equal(giSetup.gitignore.updated, true);
+    assert.ok(/^\.trueground\/$/m.test(fs.readFileSync(path.join(partialGiRepo, ".gitignore"), "utf8")));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

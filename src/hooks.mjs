@@ -17,8 +17,11 @@ const EXEC_TOOLS = new Set(["Bash", "bash", "PowerShell", "powershell", "pwsh", 
 export function isTrivialReadOnlyCommand(cmd) {
   const s = String(cmd || "").trim();
   if (!s) return true;
-  if (/[|;&><`]|\$\(/.test(s)) return false;
-  return /^(pwd|ls(\s|$)|dir(\s|$)|git\s+(status|log|diff|branch|show|rev-parse)\b|cat\s+|head\s+|tail\s+|echo\s+|Get-Location\b|Get-ChildItem\b|Get-Content\b)/i.test(s);
+  if (/[\r\n|;&><`]|\$\(/.test(s)) return false;
+  if (/^git\s+branch\b/i.test(s)) {
+    return /^git\s+branch(?:\s+(?:-a|--all|-r|--remotes|-l|--list|--show-current|-v|-vv))*\s*$/i.test(s);
+  }
+  return /^(pwd|ls(\s|$)|dir(\s|$)|git\s+(status|log|diff|show|rev-parse)\b|cat\s+|head\s+|tail\s+|echo\s+|Get-Location\b|Get-ChildItem\b|Get-Content\b)/i.test(s);
 }
 
 export function isSystemWrapperPrompt(text) {
@@ -65,13 +68,17 @@ function isPureToolResultMessage(content) {
 function summarizeToolUse(blk) {
   const name = String(blk.name || "tool");
   const inp = blk.input && typeof blk.input === "object" ? blk.input : {};
+  const fullCommand = typeof inp.command === "string" ? inp.command : null;
   const target =
     inp.file_path ||
     inp.path ||
     inp.notebook_path ||
-    (typeof inp.command === "string" ? inp.command.slice(0, 140) : "") ||
+    (fullCommand ? fullCommand.slice(0, 140) : "") ||
     (typeof inp.query === "string" ? inp.query.slice(0, 120) : "");
-  return { name, target: String(target || "") };
+  const out = { name, target: String(target || "") };
+  if (fullCommand !== null) out.fullCommand = fullCommand;
+  if (blk.id) out.completed = false;
+  return out;
 }
 
 export function parseClaudeTranscript(transcriptPath) {
@@ -88,6 +95,7 @@ export function parseClaudeTranscript(transcriptPath) {
   const turns = [];
   let currentAssistant = null;
 
+  const toolById = new Map();
   const flushAssistant = () => {
     if (currentAssistant && (currentAssistant.text || currentAssistant.tools.length > 0)) {
       turns.push(currentAssistant);
@@ -107,6 +115,17 @@ export function parseClaudeTranscript(transcriptPath) {
     if (!obj || obj.isSidechain === true) continue;
 
     if (obj.type === "user" && obj.message && obj.message.role === "user") {
+      if (Array.isArray(obj.message.content)) {
+        for (const blk of obj.message.content) {
+          if (blk && blk.type === "tool_result" && blk.tool_use_id) {
+            const matched = toolById.get(String(blk.tool_use_id));
+            if (matched) {
+              matched.completed = true;
+              if (blk.is_error === true) matched.errored = true;
+            }
+          }
+        }
+      }
       if (isPureToolResultMessage(obj.message.content)) continue;
       const text = extractTextBlocks(obj.message.content);
       if (!text || isSystemWrapperPrompt(text)) continue;
@@ -122,7 +141,9 @@ export function parseClaudeTranscript(transcriptPath) {
       if (Array.isArray(obj.message.content)) {
         for (const blk of obj.message.content) {
           if (blk && blk.type === "tool_use") {
-            currentAssistant.tools.push(summarizeToolUse(blk));
+            const summarized = summarizeToolUse(blk);
+            if (blk.id) toolById.set(String(blk.id), summarized);
+            currentAssistant.tools.push(summarized);
           }
         }
       }
@@ -183,13 +204,41 @@ export function evaluateStopSignificance({
   }
 
   const sessMeta = getSessionMeta(projectDoc, sessionId);
-  const turnHash = shortHash(`${usr.slice(-400)}|${ast.slice(-4000)}|${latestTurnTools.map((t) => `${t.name}:${t.target}`).join(",")}`);
+  const turnHash = shortHash(
+    `${usr.slice(-400)}|${ast.slice(-4000)}|${latestTurnTools
+      .map((t) => `${t.name}:${t.fullCommand || t.target}:${t.errored ? "err" : (t.completed === false ? "pending" : "ok")}`)
+      .join(",")}`
+  );
   if (sessMeta.last_reviewed_hash === turnHash) {
     return { run: false, reason: "already_reviewed_turn", turnHash };
   }
 
-  if (latestTurnTools.some((t) => /trueground_review$/i.test(String(t?.name || "")))) {
-    return { run: false, reason: "already_reviewed_via_mcp_this_turn", turnHash };
+  let latestReviewIdx = -1;
+  for (let i = 0; i < latestTurnTools.length; i += 1) {
+    const t = latestTurnTools[i];
+    if (/trueground_review$/i.test(String(t?.name || ""))) {
+      latestReviewIdx = i;
+    }
+  }
+  const isPostReviewMutation = (t) => {
+    const name = String(t?.name || "");
+    if (MUTATING_TOOLS.has(name)) return true;
+    if (EXEC_TOOLS.has(name)) return !isTrivialReadOnlyCommand(t?.fullCommand ?? t?.target);
+    if (/^mcp__(?!trueground__)/i.test(name) && /(write|edit|create|update|delete|remove|apply|patch|exec|run|shell|commit|push)/i.test(name)) {
+      return true;
+    }
+    return false;
+  };
+  if (latestReviewIdx >= 0) {
+    const latestRev = latestTurnTools[latestReviewIdx];
+    const latestSucceeded = !latestRev?.errored && latestRev?.completed !== false;
+    if (latestSucceeded) {
+      const postReviewTools = latestTurnTools.slice(latestReviewIdx + 1);
+      const postReviewChanged = postReviewTools.some(isPostReviewMutation);
+      if (!postReviewChanged) {
+        return { run: false, reason: "already_reviewed_via_mcp_this_turn", turnHash };
+      }
+    }
   }
 
   const explicitAsk =
@@ -198,7 +247,7 @@ export function evaluateStopSignificance({
     usr.length >= 20 &&
     /\b(my goal|pivot|just for fun|for fun|learn by building|change direction|instead of|don'?t care about|skip .* for now|forget about)\b/i.test(usr);
   const mutatedFiles = latestTurnTools.filter((t) => MUTATING_TOOLS.has(t.name));
-  const ranExec = latestTurnTools.filter((t) => EXEC_TOOLS.has(t.name) && !isTrivialReadOnlyCommand(t.target));
+  const ranExec = latestTurnTools.filter((t) => EXEC_TOOLS.has(t.name) && !isTrivialReadOnlyCommand(t.fullCommand ?? t.target));
   const hasFailedChecks = (projectDoc?.checks || []).some((c) => c.status === "failed");
   const awaitingRecheck = Boolean(sessMeta.awaiting_recheck);
 
@@ -299,6 +348,11 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, now = nowI
   }
 
   return {
+    ...(lastErr
+      ? {
+          systemMessage: `Trueground notice: previous review did not complete (${lastErr.code}: ${String(lastErr.message || "").slice(0, 120)}).`
+        }
+      : {}),
     hookSpecificOutput: {
       hookEventName: "UserPromptSubmit",
       additionalContext: `[Trueground active memory for ${doc.project_id}]\n${notes.join("\n")}`
@@ -337,8 +391,20 @@ export function formatBlockReason(receipt) {
     lines.push(`REQUIRED ATTENTION: ${receipt.route_reason}`);
   }
 
-  if (receipt.verifier_result && receipt.verifier_result.missed_material_issue && receipt.verifier_result.missed_reason) {
-    lines.push(`VERIFIER FINDING (REQUIRED): ${receipt.verifier_result.missed_reason}`);
+  if (receipt.verifier_result && receipt.verifier_result.missed_material_issue && receipt.verifier_missed_substantiated) {
+    if (receipt.verifier_result.missed_reason) {
+      lines.push(`VERIFIER FINDING (REQUIRED): ${receipt.verifier_result.missed_reason}`);
+    }
+    const vEv = [
+      ...(receipt.verifier_result.verified_evidence || []),
+      ...(receipt.verifier_result.counter_evidence || [])
+    ].slice(0, 4);
+    if (vEv.length > 0 && receipt.route !== "nudge_issued") {
+      lines.push("VERIFIED EVIDENCE:");
+      for (const e of vEv) {
+        lines.push(`- [${e.locator}] "${String(e.quote || "").slice(0, 220)}"`);
+      }
+    }
   }
   if (receipt.ontology_delta?.checks_failed?.length > 0) {
     lines.push(`UNRESOLVED FAILED CHECKS: ${receipt.ontology_delta.checks_failed.join(", ")}`);
@@ -444,8 +510,8 @@ export function handleStopHook(payload = {}, { stateDir = null, fakeHandler = nu
       skipBlind: sig.skipBlind,
       evidenceDir: cfg.evidence_dir || null,
       notify: false,
-      timeoutMs: cfg.hooks?.turn_timeout_ms || 110_000,
-      totalTimeoutMs: cfg.hooks?.total_timeout_ms || 240_000,
+      timeoutMs: cfg.hooks?.turn_timeout_ms || 180_000,
+      totalTimeoutMs: cfg.hooks?.total_timeout_ms || 270_000,
       fakeHandler,
       now
     });
@@ -470,20 +536,27 @@ export function handleStopHook(payload = {}, { stateDir = null, fakeHandler = nu
   }
 
   const requireCommitClear = cfg.hooks?.require_clear_on_commit !== false;
+  const verifierMissedSubstantiated = Boolean(receipt.verifier_missed_substantiated);
   const shouldBlock =
     receipt.route === "nudge_issued" ||
-    (Boolean(cfg.hooks?.block_on_minor) && receipt.route === "audit_only") ||
+    (Boolean(cfg.hooks?.block_on_minor) && receipt.route === "audit_only" && receipt.verdict === "challenge") ||
     (requireCommitClear &&
       receipt.route !== "retracted_by_reviewer" &&
       sig.phase === "committing" &&
       receipt.clearance_eligible !== true &&
-      ((receipt.ontology_delta?.checks_failed?.length || 0) > 0 || Boolean(receipt.verifier_result?.missed_material_issue))) ||
-    Boolean(receipt.verifier_result?.missed_material_issue);
+      ((receipt.ontology_delta?.checks_failed?.length || 0) > 0 || verifierMissedSubstantiated)) ||
+    verifierMissedSubstantiated;
 
   mutateProject(
     resolved.stateDir,
     resolved.projectId,
-    (d) => setSessionMeta(d, { last_reviewed_hash: sig.turnHash, awaiting_recheck: false, last_error: null, ...(shouldBlock ? { last_block_at: now() } : {}) }),
+    (d) =>
+      setSessionMeta(d, {
+        last_reviewed_hash: sig.turnHash,
+        awaiting_recheck: false,
+        last_error: receipt.verifier_error || null,
+        ...(shouldBlock ? { last_block_at: now() } : {})
+      }),
     { workspace: resolved.workspace, now }
   );
 

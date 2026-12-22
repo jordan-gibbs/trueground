@@ -129,7 +129,7 @@ function buildVerifierPrompt({
       ? "MULTI-VENDOR PANEL INPUT: Multiple independent overseers from different vendors inspected this turn. Audit any disagreement between overseers directly against workspace and primary-source evidence."
       : "",
     auditingClear
-      ? "Check whether the reviewer missed a concrete material defect or rubber-stamped a failed check without real passing evidence. Set relation='supports_builder' when the clear/retraction verdict holds with no missed material defect (do NOT use 'contradicts_objection' for a valid clear!). Set missed_material_issue=true ONLY if you directly verify a material issue."
+      ? "Check whether the reviewer missed a concrete material defect or rubber-stamped a failed check without real passing evidence. Set relation='supports_builder' when the clear/retraction verdict holds with no missed material defect (do NOT use 'contradicts_objection' for a valid clear!). Set missed_material_issue=true ONLY if you directly verify a material issue AND include at least one non-builder verified_evidence item with a concrete file/URL locator and verbatim quote."
       : "Challenge the reviewer's objection! Confirm relation='supports_objection' ONLY if the direct workspace/primary evidence genuinely proves the objection at the stated scope and no counterevidence defeats it. If the reviewer misread the code or counterevidence refutes the objection, return relation='contradicts_objection' so Trueground retracts its own mistake.",
     proposedPassedChecks.length > 0
       ? "For each check in proposed_passed_checks, include its check_id in confirmed_passed_check_ids ONLY if direct workspace evidence proves the check is now passed, waiting_on_owner, or superseded."
@@ -265,17 +265,24 @@ export function runReview({
   const effVerModel = verifierModel !== null && verifierModel !== undefined ? verifierModel : (cfg.verifier?.model ?? null);
   const effVerEffort = verifierEffort !== null && verifierEffort !== undefined ? verifierEffort : (cfg.verifier?.reasoning_effort || null);
 
+  const leadBaseUrl = lead.base_url || cfg.reviewer?.base_url || null;
+  const leadApiKeyEnv = lead.api_key_env || cfg.reviewer?.api_key_env || null;
+  const inheritCompatVerifierEndpoint =
+    effVerProvider === "openai-compatible" && !cfg.verifier?.base_url && lead.provider === "openai-compatible" && Boolean(leadBaseUrl);
+  const effVerifierBaseUrl = cfg.verifier?.base_url || (inheritCompatVerifierEndpoint ? leadBaseUrl : null);
+  const effVerifierApiKeyEnv = cfg.verifier?.api_key_env || (inheritCompatVerifierEndpoint ? leadApiKeyEnv : null);
+
   const runtime = createRuntime({
     reviewerProvider: lead.provider,
     reviewerModel: lead.model,
     reviewerEffort: lead.reasoning_effort || cfg.reviewer?.reasoning_effort || "medium",
-    reviewerBaseUrl: lead.base_url || cfg.reviewer?.base_url || null,
-    reviewerApiKeyEnv: lead.api_key_env || cfg.reviewer?.api_key_env || null,
+    reviewerBaseUrl: leadBaseUrl,
+    reviewerApiKeyEnv: leadApiKeyEnv,
     verifierProvider: effVerProvider,
     verifierModel: effVerModel,
     verifierEffort: effVerEffort,
-    verifierBaseUrl: cfg.verifier?.base_url || null,
-    verifierApiKeyEnv: cfg.verifier?.api_key_env || null,
+    verifierBaseUrl: effVerifierBaseUrl,
+    verifierApiKeyEnv: effVerifierApiKeyEnv,
     verifierEnabled: !verDisabled,
     fakeHandler
   });
@@ -316,6 +323,7 @@ export function runReview({
   let panelErrors = [];
   let panelSummary = null;
   let verifierSkipReason = null;
+  let verifierError = null;
   let inv = {};
   let validVerdict = false;
   let obj = {};
@@ -442,23 +450,32 @@ export function runReview({
     const canRunVerifier = Boolean(runtime.verifierId);
 
     if (needsVerifier && canRunVerifier) {
-      verRes = runtime.runVerify({
-        prompt: buildVerifierPrompt({
-          goal,
-          phase,
-          proposal,
-          workItem,
-          investigation: inv,
-          panelReports: panelSummary?.overseers || null,
-          ontologyContext,
-          auditingClear: inv.verdict === "clear" || inv.verdict === "retract_prior",
-          proposedPassedChecks
-        }),
-        workspace: effectiveWorkspace,
-        web: effectiveWeb,
-        timeoutMs: remainingTimeout(verTimeoutMs)
-      });
-      calls += 1;
+      try {
+        verRes = runtime.runVerify({
+          prompt: buildVerifierPrompt({
+            goal,
+            phase,
+            proposal,
+            workItem,
+            investigation: inv,
+            panelReports: panelSummary?.overseers || null,
+            ontologyContext,
+            auditingClear: inv.verdict === "clear" || inv.verdict === "retract_prior",
+            proposedPassedChecks
+          }),
+          workspace: effectiveWorkspace,
+          web: effectiveWeb,
+          timeoutMs: remainingTimeout(verTimeoutMs)
+        });
+        calls += 1;
+      } catch (verErr) {
+        verifierError = {
+          code: verErr.code || "VERIFIER_ERROR",
+          message: String(verErr.message || verErr).slice(0, 220),
+          at: now()
+        };
+        verifierSkipReason = "verifier_failed";
+      }
     } else if (needsVerifier && !canRunVerifier) {
       verifierSkipReason = skipVerifier ? "skip_verifier_flag" : "verifier_disabled";
     } else {
@@ -513,7 +530,7 @@ export function runReview({
             (inv.verdict === "clear" && verRelation === "supports_builder" && !verRes.data.missed_material_issue))
       );
       const verifiedByTag = verifierAffirmed ? `${runtime.reviewerId}+${runtime.verifierId}` : runtime.reviewerId;
-      const allowOntologyWrites = validVerdict && (!verRes || verifierAffirmed);
+      const allowOntologyWrites = validVerdict && !verifierError && (!verRes || verifierAffirmed);
 
       const delta = {
         axioms_added: [],
@@ -760,6 +777,12 @@ export function runReview({
         () => ts
       );
       const substantiveChallengeEv = filterSubstantiveEvidence(combinedEvidence.items, obj.scope || "project");
+      const substantiveVerifierMissedEv = filterSubstantiveEvidence(
+        [...(verRes?.data?.verified_evidence || []), ...(verRes?.data?.counter_evidence || [])],
+        "project",
+        { allowOwnerStatement: true }
+      );
+      const verifierMissedSubstantiated = Boolean(verRes?.data?.missed_material_issue && substantiveVerifierMissedEv.length > 0);
 
       if (!validVerdict) {
         route = "incomplete_review";
@@ -805,6 +828,9 @@ export function runReview({
         } else if (!scopedEvOk) {
           route = "withheld_scope_mismatch";
           routeReason = "Cited evidence scope does not match the disputed claim scope.";
+        } else if (verifierError) {
+          route = "open_question";
+          routeReason = `Reviewer flagged a material ${obj.category || "defect"}, but Pass 3 verifier did not finish (${verifierError.code}): ${obj.reason || inv.summary}`;
         } else if (verifierContradicted) {
           route = "retracted_by_verifier";
           routeReason = `Independent verifier retracted objection: ${verRes.data.reason}`;
@@ -844,9 +870,17 @@ export function runReview({
           }
         }
       } else if (inv.verdict === "clear") {
-        if (verRes && verRes.data.missed_material_issue) {
+        if (verifierError) {
           route = "open_question";
-          routeReason = `Verifier flagged a missed material issue: ${verRes.data.missed_reason || verRes.data.reason}`;
+          routeReason = `Reviewer cleared proposal, but Pass 3 verifier did not finish (${verifierError.code}): ${verifierError.message}`;
+        } else if (verRes && verRes.data.missed_material_issue) {
+          if (verifierMissedSubstantiated) {
+            route = "open_question";
+            routeReason = `Verifier flagged a substantiated missed material issue: ${verRes.data.missed_reason || verRes.data.reason}`;
+          } else {
+            route = "verifier_unverified_note";
+            routeReason = `Verifier flagged a possible missed issue without substantive locator and quote evidence (logged without blocking): ${verRes.data.missed_reason || verRes.data.reason}`;
+          }
         } else if (verRes && !verifierAffirmed) {
           route = "open_question";
           routeReason = `Verifier did not affirmatively clear proposal (${verRelation}): ${verRes.data.reason || "incomplete verification"}`;
@@ -863,11 +897,12 @@ export function runReview({
       const clearanceEligible = Boolean(
         validVerdict &&
           validVerifierRelation &&
+          !verifierError &&
           (route === "closed_silent" || route === "audit_only") &&
           delta.checks_failed.length === 0 &&
           openMaterialChallenges === 0 &&
           (!needsVerifier || verifierAffirmed) &&
-          !(verRes && verRes.data.missed_material_issue)
+          !verifierMissedSubstantiated
       );
 
       const tokenUsage = {
@@ -905,6 +940,8 @@ export function runReview({
         verifier_ran: Boolean(verRes),
         verifier: verRes ? `${runtime.verifierId}:${runtime.verifierModel}` : null,
         verifier_skip_reason: verifierSkipReason,
+        verifier_missed_substantiated: verifierMissedSubstantiated,
+        ...(verifierError ? { verifier_error: verifierError } : {}),
         blind_opinion: blindRes?.data || null,
         investigation_trace: invRes.trace || { commands_run: [], commands_failed: [], web_searches: [] },
         verdict: validVerdict ? inv.verdict : "invalid",

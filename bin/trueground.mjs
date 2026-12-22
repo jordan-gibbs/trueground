@@ -8,6 +8,7 @@ import {
   SUPPORTED_HOSTS,
   detectEnvironment,
   recommendCrossVendorPanel,
+  recommendModels,
   setupTrueground,
   uninstallTrueground
 } from "../src/adapters.mjs";
@@ -35,6 +36,7 @@ import { detectProviders, resolveProviderEntrypoint } from "../src/runtime.mjs";
 import {
   TruegroundError,
   defaultGlobalStateDir,
+  deriveProjectIdFromCwd,
   findWorkspaceRoot,
   listProjects,
   loadProject,
@@ -47,7 +49,7 @@ import { startUiServer } from "../ui/server.mjs";
 const BOOL_FLAGS = new Set([
   "json", "web", "no-web", "live", "skip-blind", "skip-verifier", "no-verifier",
   "require-clear", "no-toast", "non-interactive", "clean-legacy", "smoke",
-  "no-agent-model-override", "refresh", "all", "panel", "help", "h"
+  "allow-agent-model-override", "no-agent-model-override", "refresh", "all", "panel", "help", "h"
 ]);
 const REPEAT_FLAGS = new Set([
   "constraint", "premise", "alternative", "match", "scope-match", "exclude", "query", "exempt", "host", "overseer", "overseers"
@@ -199,23 +201,31 @@ async function runInteractiveSetup(env, cliPath, flags) {
     const scope = await ask("Install scope (global or local)", flags.scope || env.recommended.scope);
     const defaultHosts = env.detected_hosts.length > 0 ? env.detected_hosts.join(",") : "claude";
     const hostInput = await ask(`Host agent(s) (${SUPPORTED_HOSTS.join(",")})`, flags.host ? String(flags.host) : defaultHosts);
-    const mode = await ask("Integration mode (hooks+mcp, prompt+mcp, or mcp)", flags.mode || env.recommended.mode);
+    const chosenHosts = parseHostsFlag(hostInput, env.recommended.hosts);
+    const hostRec = recommendModels(env.providers, chosenHosts[0] || "claude");
+    const defaultMode = chosenHosts.includes("claude") ? "hooks+mcp" : "prompt+mcp";
+    const mode = await ask("Integration mode (hooks+mcp, prompt+mcp, or mcp)", flags.mode || defaultMode);
     const revProvider = await ask(
       "Reviewer provider (codex, claude, gemini, opencode, copilot, cursor-agent, amp, cline, pi, openai-compatible)",
-      flags.reviewer || env.recommended.reviewer.provider
+      flags.reviewer || hostRec.reviewer.provider
     );
     const revSample = env.models?.[revProvider]?.models?.slice(0, 5)?.join(", ");
-    if (revSample) console.log(`  Usable ${revProvider} models: ${revSample}`);
-    const revModel = await ask("Reviewer model (blank for provider default)", flags.model || env.recommended.reviewer.model || env.models?.[revProvider]?.recommended || "");
-    const revEffort = await ask("Reviewer effort (low, medium, high, or blank)", flags.effort || env.recommended.reviewer.reasoning_effort || "");
+    if (revSample) console.log(`  Detected/catalog ${revProvider} models: ${revSample}`);
+    const revDefaultModel = revProvider === hostRec.reviewer.provider
+      ? (hostRec.reviewer.model || env.models?.[revProvider]?.recommended || "")
+      : (env.models?.[revProvider]?.recommended || "");
+    const revDefaultEffort = revProvider === hostRec.reviewer.provider ? (hostRec.reviewer.reasoning_effort || "") : "";
+    const revModel = await ask("Reviewer model (blank for provider default)", flags.model || revDefaultModel);
+    const revEffort = await ask("Reviewer effort (low, medium, high, or blank)", flags.effort || revDefaultEffort);
     const verProvider = await ask(
       "Pass 3 verifier provider (claude, codex, gemini, opencode, copilot, cursor-agent, amp, cline, pi, openai-compatible, or none)",
-      flags.verifier || env.recommended.verifier.provider || "none"
+      flags.verifier || hostRec.verifier.provider || "none"
     );
     const verSample = verProvider !== "none" ? env.models?.[verProvider]?.models?.slice(0, 5)?.join(", ") : null;
-    if (verSample) console.log(`  Usable ${verProvider} models: ${verSample}`);
+    if (verSample) console.log(`  Detected/catalog ${verProvider} models: ${verSample}`);
+    const verDefaultModel = verProvider === hostRec.verifier.provider ? (hostRec.verifier.model || "") : "";
     const verModel = verProvider !== "none"
-      ? await ask("Verifier model (blank for provider default)", flags["verifier-model"] || env.recommended.verifier.model || "")
+      ? await ask("Verifier model (blank for provider default)", flags["verifier-model"] || verDefaultModel)
       : "";
     const webAns = await ask("Enable live web search during reviews (true or false)", flags["no-web"] ? "false" : "true");
 
@@ -223,22 +233,31 @@ async function runInteractiveSetup(env, cliPath, flags) {
       cliPath,
       scope,
       mode,
-      hosts: parseHostsFlag(hostInput, env.recommended.hosts),
+      hosts: chosenHosts,
       cwd: flags.workspace ? path.resolve(flags.workspace) : process.cwd(),
       stateDir: flags.state ? path.resolve(flags.state) : null,
       reviewer: {
         provider: revProvider,
         model: revModel || null,
         reasoning_effort: revEffort || null,
-        web: webAns.toLowerCase() !== "false"
+        web: webAns.toLowerCase() !== "false",
+        ...(flags["base-url"] ? { base_url: flags["base-url"] } : {}),
+        ...(flags["api-key-env"] ? { api_key_env: flags["api-key-env"] } : {})
       },
+      overseers: [],
       verifier: {
         provider: verProvider,
         model: verModel || null,
+        ...(flags["verifier-base-url"]
+          ? { base_url: flags["verifier-base-url"] }
+          : (verProvider === "openai-compatible" && flags["base-url"] ? { base_url: flags["base-url"] } : {})),
+        ...(flags["verifier-api-key-env"]
+          ? { api_key_env: flags["verifier-api-key-env"] }
+          : (verProvider === "openai-compatible" && flags["api-key-env"] ? { api_key_env: flags["api-key-env"] } : {})),
         enabled: verProvider !== "none"
       },
       evidenceDir: flags["evidence-dir"] || null,
-      allowAgentModelOverride: !flags["no-agent-model-override"],
+      allowAgentModelOverride: Boolean(flags["allow-agent-model-override"]) && !flags["no-agent-model-override"],
       cleanLegacy: Boolean(flags["clean-legacy"])
     });
   } finally {
@@ -287,7 +306,8 @@ async function main() {
   const cliPath = fileURLToPath(import.meta.url);
 
   if (command === "detect") {
-    const env = detectEnvironment({ cwd: flags.workspace || process.cwd() });
+    const hostHint = flags.host ? parseHostsFlag(flags.host, [])[0] : null;
+    const env = detectEnvironment({ cwd: flags.workspace || process.cwd(), primaryHostOverride: hostHint });
     if (flags.json) {
       console.log(JSON.stringify(env, null, 2));
     } else {
@@ -356,27 +376,28 @@ async function main() {
     } else {
       const scope = flags.scope || env.recommended.scope;
       const hosts = parseHostsFlag(flags.host, env.recommended.hosts);
+      const hostRec = recommendModels(env.providers, hosts[0] || "claude");
       const mode = flags.mode || (hosts.includes("claude") ? "hooks+mcp" : "prompt+mcp");
       const rawOverseerFlags = [...(flags.overseer || []), ...(flags.overseers || [])];
       const explicitOverseers = rawOverseerFlags.length > 0
         ? parseOverseerList(rawOverseerFlags)
         : (flags.panel ? recommendCrossVendorPanel(env.providers, hosts[0] || "claude", env.models) : null);
-      const revProv = flags.reviewer || explicitOverseers?.[0]?.provider || env.recommended.reviewer.provider;
+      const revProv = flags.reviewer || explicitOverseers?.[0]?.provider || hostRec.reviewer.provider;
       const revModel = flags.model !== undefined
         ? (flags.model === "default" ? null : flags.model)
         : (explicitOverseers?.[0]?.model !== undefined
             ? explicitOverseers[0].model
-            : (flags.reviewer && flags.reviewer !== env.recommended.reviewer.provider ? null : env.recommended.reviewer.model));
+            : (flags.reviewer && flags.reviewer !== hostRec.reviewer.provider ? null : hostRec.reviewer.model));
       const revEffort = flags.effort !== undefined
         ? (flags.effort === "none" ? null : flags.effort)
         : (explicitOverseers?.[0]?.reasoning_effort !== undefined
             ? explicitOverseers[0].reasoning_effort
-            : (flags.reviewer && flags.reviewer !== env.recommended.reviewer.provider ? null : env.recommended.reviewer.reasoning_effort));
+            : (flags.reviewer && flags.reviewer !== hostRec.reviewer.provider ? null : hostRec.reviewer.reasoning_effort));
       const verDisabled = Boolean(flags["no-verifier"] || flags.verifier === "none");
-      const verProv = verDisabled ? "none" : (flags.verifier || env.recommended.verifier.provider);
+      const verProv = verDisabled ? "none" : (flags.verifier || hostRec.verifier.provider);
       const verModel = flags["verifier-model"] !== undefined
         ? (flags["verifier-model"] === "default" ? null : flags["verifier-model"])
-        : (flags.verifier && flags.verifier !== env.recommended.verifier.provider ? null : env.recommended.verifier.model);
+        : (flags.verifier && flags.verifier !== hostRec.verifier.provider ? null : hostRec.verifier.model);
 
       out = setupTrueground({
         cliPath,
@@ -399,10 +420,16 @@ async function main() {
           provider: verProv,
           model: verModel,
           ...(flags["verifier-effort"] ? { reasoning_effort: flags["verifier-effort"] } : {}),
+          ...(flags["verifier-base-url"]
+            ? { base_url: flags["verifier-base-url"] }
+            : (verProv === "openai-compatible" && flags["base-url"] ? { base_url: flags["base-url"] } : {})),
+          ...(flags["verifier-api-key-env"]
+            ? { api_key_env: flags["verifier-api-key-env"] }
+            : (verProv === "openai-compatible" && flags["api-key-env"] ? { api_key_env: flags["api-key-env"] } : {})),
           enabled: !verDisabled
         },
         evidenceDir: flags["evidence-dir"] || null,
-        allowAgentModelOverride: !flags["no-agent-model-override"],
+        allowAgentModelOverride: Boolean(flags["allow-agent-model-override"]) && !flags["no-agent-model-override"],
         cleanLegacy: Boolean(flags["clean-legacy"])
       });
     }
@@ -416,6 +443,9 @@ async function main() {
         console.log(`Overseer panel (${out.config.overseer_strategy}): ${out.config.overseers.map((o) => `${o.provider}${o.model ? `:${o.model}` : ""}`).join(", ")}`);
       }
       console.log(`Verifier: ${out.config.verifier.enabled ? `${out.config.verifier.provider}${out.config.verifier.model ? `:${out.config.verifier.model}` : ""}` : "disabled"}`);
+      if (out.gitignore?.updated) {
+        console.log(`Gitignore: added .trueground/ to ${out.gitignore.file}`);
+      }
       for (const h of out.hosts) {
         console.log(`Host ${h.host} (${h.mode}): ${h.changes.map((c) => `${c.kind} -> ${c.file}`).join(", ")}`);
         for (const w of h.warnings) console.log(`  Note: ${w}`);
@@ -468,8 +498,16 @@ async function main() {
       const [key, val] = positionals;
       if (!key || val === undefined) throw new TruegroundError("INVALID_INPUT", "Usage: trueground config set <dotted.key> <value>", 2);
       const next = setConfigKey(targetState, key, val);
-      if (flags.json) console.log(JSON.stringify({ state_dir: targetState, key, value: getConfigPath(next, key) }, null, 2));
-      else console.log(`Set ${key} = ${JSON.stringify(getConfigPath(next, key))} in ${path.join(targetState, "config.json")}`);
+      const panelActiveNote =
+        (key === "reviewer.provider" || key === "reviewer.model") && Array.isArray(next.overseers) && next.overseers.length > 0
+          ? "Note: an active multi-vendor panel (overseers) takes precedence over single reviewer settings. Run 'trueground config set overseers []' to return to single-reviewer mode."
+          : null;
+      if (flags.json) {
+        console.log(JSON.stringify({ state_dir: targetState, key, value: getConfigPath(next, key), ...(panelActiveNote ? { warning: panelActiveNote } : {}) }, null, 2));
+      } else {
+        console.log(`Set ${key} = ${JSON.stringify(getConfigPath(next, key))} in ${path.join(targetState, "config.json")}`);
+        if (panelActiveNote) console.log(panelActiveNote);
+      }
       return;
     }
     if (action === "reset") {
@@ -483,7 +521,32 @@ async function main() {
 
   const stateDir = resolveStateDir(flags, flags.scope || null);
   const cfg = loadConfig(stateDir);
-  const projectId = flags.project || cfg.default_project || "default";
+  let cliWorkspace = null;
+  if (flags.workspace !== undefined && flags.workspace !== null && String(flags.workspace).trim()) {
+    const cand = path.resolve(String(flags.workspace).trim());
+    if (!fs.existsSync(cand) || !fs.statSync(cand).isDirectory()) {
+      throw new TruegroundError("INVALID_WORKSPACE", `Workspace directory does not exist: "${flags.workspace}".`, 2);
+    }
+    cliWorkspace = cand;
+  } else {
+    const preferCwd = cfg.setup?.scope === "global" || !cfg.default_workspace;
+    if (preferCwd) {
+      const resolvedCwd = path.resolve(process.cwd());
+      const homeLower = path.resolve(os.homedir()).toLowerCase();
+      const rootLower = path.parse(resolvedCwd).root.toLowerCase();
+      if (resolvedCwd.toLowerCase() !== homeLower && resolvedCwd.toLowerCase() !== rootLower && fs.existsSync(resolvedCwd)) {
+        cliWorkspace = findWorkspaceRoot(resolvedCwd).root;
+      }
+    }
+    if (!cliWorkspace && cfg.default_workspace) {
+      cliWorkspace = cfg.default_workspace;
+    }
+  }
+  const configuredDefaultProject = cfg.default_project && cfg.default_project !== "default" ? cfg.default_project : null;
+  const projectId =
+    flags.project ||
+    configuredDefaultProject ||
+    (cliWorkspace ? deriveProjectIdFromCwd(findWorkspaceRoot(cliWorkspace).root) : "default");
 
   if (command === "mcp") {
     startMcpServer({ stateDir, evidenceDir: flags["evidence-dir"] || cfg.evidence_dir || null });
@@ -533,7 +596,7 @@ async function main() {
     output = next;
     human = `Initialized Trueground at ${stateDir} (project=${next.default_project}, reviewer=${next.reviewer.provider}:${next.reviewer.model || "default"}, verifier=${next.verifier.enabled ? `${next.verifier.provider}:${next.verifier.model || "default"}` : "disabled"})`;
   } else if (command === "doctor") {
-    const providers = detectProviders();
+    const providers = detectProviders(cfg);
     const projects = listProjects(stateDir);
     const revReady = Boolean(providers[cfg.reviewer.provider]?.available);
     const panelReady = !Array.isArray(cfg.overseers) || cfg.overseers.length === 0
@@ -580,9 +643,13 @@ async function main() {
         : []),
       `Verifier: ${cfg.verifier.enabled && cfg.verifier.provider !== "none" ? `${cfg.verifier.provider}${cfg.verifier.model ? `:${cfg.verifier.model}` : ""} (${verReady ? "ready" : "missing"})` : "disabled"}`,
       `Providers: ${Object.entries(providers).map(([k, v]) => `${k}=${v.available ? (v.version || "ok") : "missing"}`).join(" | ")}`
-    ].concat(smoke ? [`Smoke check: ${smoke.ok ? "passed" : "failed"} (${smoke.route})`] : []).join("\n");
+    ].concat(smoke ? [`Smoke check (built-in fake provider): ${smoke.ok ? "passed" : "failed"} (${smoke.route})`] : []).join("\n");
     if (!output.ok) exitCode = 1;
   } else if (command === "review") {
+    const cliOverseers = [...(flags.overseer || []), ...(flags.overseers || [])];
+    if (flags.reviewer === "fake" || flags.verifier === "fake" || parseOverseerList(cliOverseers).some((o) => o.provider === "fake")) {
+      throw new TruegroundError("INVALID_PROVIDER", 'Provider "fake" is reserved for internal doctor smoke checks.', 2);
+    }
     const receipt = runReview({
       stateDir,
       projectId,
@@ -591,16 +658,14 @@ async function main() {
       workItem: flags["work-item"] || "",
       phase: flags.phase || "deciding",
       constraints: flags.constraint || [],
-      workspace: flags.workspace ? path.resolve(flags.workspace) : null,
+      workspace: cliWorkspace,
       web: flags["no-web"] ? false : (flags.web ? true : null),
       skipBlind: Boolean(flags["skip-blind"]),
       skipVerifier: Boolean(flags["skip-verifier"] || flags["no-verifier"]),
       reviewerProvider: flags.reviewer || null,
       reviewerModel: flags.model !== undefined ? flags.model : null,
       reviewerEffort: flags.effort !== undefined ? flags.effort : null,
-      overseers: [...(flags.overseer || []), ...(flags.overseers || [])].length > 0
-        ? [...(flags.overseer || []), ...(flags.overseers || [])]
-        : null,
+      overseers: cliOverseers.length > 0 ? cliOverseers : null,
       overseerStrategy: flags.strategy || null,
       verifierProvider: flags.verifier || null,
       verifierModel: flags["verifier-model"] !== undefined ? flags["verifier-model"] : null,
@@ -624,7 +689,8 @@ async function main() {
         endCondition: flags["end-condition"] || null,
         exemptCategories: flags.exempt || [],
         speaker: "owner"
-      })
+      }),
+      { workspace: cliWorkspace }
     );
     output = result;
     human = `Recorded owner intent ${result.event.operation} (${result.event.event_id}): ${result.event.purpose}. Withdrawn alerts: ${result.withdrawn_alerts.length}`;
@@ -792,7 +858,7 @@ async function main() {
     const doc = loadProject(stateDir, projectId);
     if (!doc) {
       const all = listProjects(stateDir);
-      output = { projects: all, state_dir: stateDir, config: cfg };
+      output = { project_id: projectId, exists: false, projects: all, state_dir: stateDir, config: cfg };
       human = all.length === 0
         ? `No projects recorded at ${stateDir}.`
         : all.map((p) => `${p.project_id} (rev ${p.revision}) | inbox:${p.open_inbox} | failed:${p.failed_checks} | reconsider:${p.reconsider_decisions}`).join("\n");

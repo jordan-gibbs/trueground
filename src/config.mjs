@@ -41,6 +41,49 @@ export const VALID_MODES = new Set(["hooks+mcp", "prompt+mcp", "mcp"]);
 export const VALID_SCOPES = new Set(["global", "local"]);
 export const VALID_OVERSEER_STRATEGIES = new Set(["all", "rotate"]);
 
+const TRUSTED_OPENAI_HOSTS = new Set(["api.openai.com"]);
+const TRUSTED_OPENROUTER_HOSTS = new Set(["openrouter.ai"]);
+
+export function resolveOpenAiCompatibleEndpoint({ baseUrl = null, apiKeyEnv = null, env = process.env } = {}) {
+  const explicitKeyEnv = apiKeyEnv ? String(apiKeyEnv).trim() : null;
+  const rawBase = baseUrl ? String(baseUrl).trim().replace(/\/+$/, "") : null;
+
+  if (rawBase) {
+    let hostname = "";
+    try {
+      hostname = new URL(rawBase).hostname.toLowerCase();
+    } catch {
+      hostname = "";
+    }
+    const isLoopback = hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1" || hostname === "[::1]";
+    let resolvedKeyEnv = explicitKeyEnv;
+    if (!resolvedKeyEnv) {
+      if (TRUSTED_OPENAI_HOSTS.has(hostname)) resolvedKeyEnv = "OPENAI_API_KEY";
+      else if (TRUSTED_OPENROUTER_HOSTS.has(hostname)) resolvedKeyEnv = "OPENROUTER_API_KEY";
+    }
+    const isTrustedVendor = TRUSTED_OPENAI_HOSTS.has(hostname) || TRUSTED_OPENROUTER_HOSTS.has(hostname);
+    return {
+      baseUrl: rawBase,
+      apiKeyEnv: resolvedKeyEnv,
+      apiKey: resolvedKeyEnv ? (env[resolvedKeyEnv] || null) : null,
+      isCustomEndpoint: !isTrustedVendor,
+      isLoopback,
+      requiresKey: isTrustedVendor || Boolean(explicitKeyEnv)
+    };
+  }
+
+  const resolvedKeyEnv = explicitKeyEnv || (env.OPENAI_API_KEY ? "OPENAI_API_KEY" : "OPENROUTER_API_KEY");
+  const defaultBase = resolvedKeyEnv === "OPENROUTER_API_KEY" ? "https://openrouter.ai/api/v1" : "https://api.openai.com/v1";
+  return {
+    baseUrl: defaultBase,
+    apiKeyEnv: resolvedKeyEnv,
+    apiKey: env[resolvedKeyEnv] || null,
+    isCustomEndpoint: false,
+    isLoopback: false,
+    requiresKey: true
+  };
+}
+
 export function defaultConfig() {
   return {
     schema: "trueground.config.v1",
@@ -72,12 +115,12 @@ export function defaultConfig() {
       block_on_minor: false,
       require_clear_on_commit: true,
       skip_blind_on_stop: true,
-      turn_timeout_ms: 110_000,
-      total_timeout_ms: 240_000
+      turn_timeout_ms: 180_000,
+      total_timeout_ms: 270_000
     },
     policy: {
-      allow_agent_model_override: true,
-      allow_agent_web_override: true
+      allow_agent_model_override: false,
+      allow_agent_web_override: false
     },
     ui: {
       port: 4318,
@@ -136,6 +179,8 @@ function applyEnvOverrides(cfg, env = process.env) {
   if (env.TRUEGROUND_VERIFIER_PROVIDER) out.verifier.provider = String(env.TRUEGROUND_VERIFIER_PROVIDER).trim();
   if (env.TRUEGROUND_VERIFIER_MODEL) out.verifier.model = String(env.TRUEGROUND_VERIFIER_MODEL).trim();
   if (env.TRUEGROUND_VERIFIER_EFFORT) out.verifier.reasoning_effort = String(env.TRUEGROUND_VERIFIER_EFFORT).trim();
+  if (env.TRUEGROUND_VERIFIER_BASE_URL) out.verifier.base_url = String(env.TRUEGROUND_VERIFIER_BASE_URL).trim();
+  if (env.TRUEGROUND_VERIFIER_API_KEY_ENV) out.verifier.api_key_env = String(env.TRUEGROUND_VERIFIER_API_KEY_ENV).trim();
   const verEnabled = parseBoolEnv(env.TRUEGROUND_VERIFIER_ENABLED);
   if (verEnabled !== undefined) out.verifier.enabled = verEnabled;
 
@@ -207,18 +252,18 @@ export function saveConfig(stateDir, updater) {
 
 export function validateConfig(cfg) {
   const revProv = cfg?.reviewer?.provider || "codex";
-  if (!VALID_PROVIDERS.has(revProv)) {
+  if (!VALID_PROVIDERS.has(revProv) || revProv === "fake") {
     throw new TruegroundError(
       "INVALID_CONFIG",
-      `Unsupported reviewer.provider "${revProv}". Supported: ${Array.from(VALID_PROVIDERS).join(", ")}.`,
+      `Unsupported reviewer.provider "${revProv}". Supported: ${Array.from(VALID_PROVIDERS).filter((p) => p !== "fake").join(", ")}.`,
       2
     );
   }
   const verProv = cfg?.verifier?.provider || "claude";
-  if (!VALID_VERIFIER_PROVIDERS.has(verProv)) {
+  if (!VALID_VERIFIER_PROVIDERS.has(verProv) || verProv === "fake") {
     throw new TruegroundError(
       "INVALID_CONFIG",
-      `Unsupported verifier.provider "${verProv}". Supported: ${Array.from(VALID_VERIFIER_PROVIDERS).join(", ")}.`,
+      `Unsupported verifier.provider "${verProv}". Supported: ${Array.from(VALID_VERIFIER_PROVIDERS).filter((p) => p !== "fake").join(", ")}.`,
       2
     );
   }
@@ -233,10 +278,10 @@ export function validateConfig(cfg) {
   if (Array.isArray(cfg?.overseers)) {
     for (const ov of cfg.overseers) {
       const p = typeof ov === "string" ? ov.split(":")[0].trim().toLowerCase() : ov?.provider;
-      if (!p || !VALID_PROVIDERS.has(p)) {
+      if (!p || !VALID_PROVIDERS.has(p) || p === "fake") {
         throw new TruegroundError(
           "INVALID_CONFIG",
-          `Unsupported overseer provider "${p || ""}". Supported: ${Array.from(VALID_PROVIDERS).join(", ")}.`,
+          `Unsupported overseer provider "${p || ""}". Supported: ${Array.from(VALID_PROVIDERS).filter((x) => x !== "fake").join(", ")}.`,
           2
         );
       }

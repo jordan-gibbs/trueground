@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { VALID_PROVIDERS, VALID_VERIFIER_PROVIDERS } from "./config.mjs";
+import { VALID_PROVIDERS, VALID_VERIFIER_PROVIDERS, resolveOpenAiCompatibleEndpoint } from "./config.mjs";
 import { TruegroundError } from "./store.mjs";
 
 const DEFAULT_TIMEOUT_MS = 180_000;
@@ -481,7 +481,7 @@ function spawnSafe(executable, args, options = {}) {
   return spawnSync(executable, args, { ...options, shell: false });
 }
 
-export function detectProviders() {
+export function detectProviders(config = null) {
   const probe = (exe, args) => {
     try {
       const r = spawnSafe(exe, args, { encoding: "utf8", timeout: 5000, windowsHide: true, env: buildCleanEnv() });
@@ -499,7 +499,19 @@ export function detectProviders() {
       mode: entry ? entry.mode : null
     };
   };
-  const openaiKey = Boolean(process.env.OPENAI_API_KEY || process.env.OPENROUTER_API_KEY || process.env.TRUEGROUND_REVIEWER_BASE_URL);
+  const revEp = config?.reviewer?.base_url
+    ? resolveOpenAiCompatibleEndpoint({ baseUrl: config.reviewer.base_url, apiKeyEnv: config.reviewer.api_key_env })
+    : null;
+  const verEp = config?.verifier?.base_url
+    ? resolveOpenAiCompatibleEndpoint({ baseUrl: config.verifier.base_url, apiKeyEnv: config.verifier.api_key_env })
+    : null;
+  const envEp = process.env.TRUEGROUND_REVIEWER_BASE_URL
+    ? resolveOpenAiCompatibleEndpoint({ baseUrl: process.env.TRUEGROUND_REVIEWER_BASE_URL, apiKeyEnv: process.env.TRUEGROUND_REVIEWER_API_KEY_ENV || null })
+    : null;
+  const customReady = (ep) => Boolean(ep && (!ep.requiresKey || ep.apiKey));
+  const hasCustomReady = customReady(revEp) || customReady(verEp) || customReady(envEp);
+  const hasDefaultCloudKey = Boolean(process.env.OPENAI_API_KEY || process.env.OPENROUTER_API_KEY);
+  const openaiCompatReady = Boolean(hasCustomReady || hasDefaultCloudKey);
   return {
     codex: inspectCli("codex"),
     claude: inspectCli("claude"),
@@ -511,8 +523,8 @@ export function detectProviders() {
     cline: inspectCli("cline"),
     pi: inspectCli("pi"),
     "openai-compatible": {
-      available: openaiKey,
-      version: openaiKey ? "env-key-detected" : null,
+      available: openaiCompatReady,
+      version: hasCustomReady ? "custom-endpoint-configured" : (hasDefaultCloudKey ? "env-key-detected" : null),
       mode: "http"
     }
   };
@@ -727,6 +739,7 @@ export function runGeminiAgent({
   schema,
   workspace = null,
   blind = false,
+  web = false,
   model = null,
   addDirs = [],
   timeoutMs = DEFAULT_TIMEOUT_MS
@@ -739,10 +752,11 @@ export function runGeminiAgent({
     const effectiveCwd = blind || !workspace ? tmpDir : path.resolve(workspace);
     const wrappedPrompt = [
       prompt,
+      !web ? "\nWEB POLICY: Live web search and URL fetching are disabled for this review (--no-web). Do NOT run web searches or fetch external URLs; rely strictly on local workspace files and supplied context." : "",
       "",
       "STRICT OUTPUT CONTRACT: Return ONLY raw valid JSON matching this JSON Schema (no prose, no markdown fences):",
       JSON.stringify(schema)
-    ].join("\n");
+    ].filter(Boolean).join("\n");
 
     const args = [
       ...entry.prefixArgs,
@@ -1296,14 +1310,10 @@ export function runOpenAiCompatibleAgent({
   apiKeyEnv = null,
   timeoutMs = DEFAULT_TIMEOUT_MS
 }) {
-  const resolvedKeyEnv = apiKeyEnv || (process.env.OPENAI_API_KEY ? "OPENAI_API_KEY" : "OPENROUTER_API_KEY");
-  const resolvedBase = String(
-    baseUrl ||
-      (resolvedKeyEnv === "OPENROUTER_API_KEY" ? "https://openrouter.ai/api/v1" : "https://api.openai.com/v1")
-  ).replace(/\/+$/, "");
-  const isLocalEndpoint = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\b/i.test(resolvedBase);
-  const apiKey = process.env[resolvedKeyEnv];
-  if (!apiKey && !isLocalEndpoint) {
+  const ep = resolveOpenAiCompatibleEndpoint({ baseUrl, apiKeyEnv });
+  const resolvedBase = ep.baseUrl;
+  const resolvedKeyEnv = ep.apiKeyEnv;
+  if (ep.requiresKey && !ep.apiKey) {
     throw new TruegroundError("PROVIDER_UNAVAILABLE", `Missing API key in environment variable ${resolvedKeyEnv}.`);
   }
 

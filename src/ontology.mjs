@@ -644,6 +644,13 @@ export function mergeScopedChecks(projectDoc, updates = [], {
       existing.last_seen_rev = revision;
       existing.updated_at = ts;
       continue;
+    } else if (nextStatus === "failed" && existing.status !== "failed") {
+      const hasSubEv = filterSubstantiveEvidence(evList, "project").length > 0;
+      if (!hasSubEv) {
+        existing.last_seen_rev = revision;
+        existing.updated_at = ts;
+        continue;
+      }
     }
 
     existing.status = nextStatus;

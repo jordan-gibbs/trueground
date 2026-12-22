@@ -5,7 +5,7 @@ description: Use Trueground MCP tools to run independent, unanchored adversarial
 
 # Using Trueground
 
-Trueground sits outside your conversation so it does not share your framing or confirmation bias.
+Trueground runs in a separate read-only process outside your conversation thread so it checks your goals, workspace files, and live web sources independently (note: automatic Claude Code Stop hooks skip blind Pass 1 by default unless `hooks.skip_blind_on_stop` is set to `false`).
 
 ## When to Call `trueground_review`
 
@@ -19,12 +19,12 @@ Skip `trueground_review` for trivial edits, typo fixes, formatting, or simple fi
 ## How to Call It Cleanly
 
 1. Keep `goal` strictly to the **owner's actual purpose and constraints**. Never sneak your draft proposal into `goal`, because Pass 1 reads `goal` blind before seeing `proposal`.
-2. Put your concrete plan, claim, diff summary, and test output in `proposal`. Pass `workspace` with the active repository root path whenever calling a global MCP server so Pass 2 can inspect the right files read-only.
+2. Put your concrete plan, claim, diff summary, and test output in `proposal`. Pass `workspace` with the active repository root path whenever calling a global MCP server so Trueground derives the right repo-scoped project ID and inspects the right files read-only.
 3. Choose `phase` accurately:
    - `exploring`: early brainstorming (non-factual preference flags are deferred; factual errors still surface).
    - `deciding`: choosing an architecture, dependency, or plan.
    - `committing`: about to ship, merge, publish, or claim completion (triggers Pass 3 independent verification).
-4. Optional per-review model selection: call `trueground_status` (or `trueground models --json`) to inspect usable models on this machine. When owner policy allows overrides, pass `reviewer_provider`, `reviewer_model`, `reviewer_effort`, `overseers` (e.g. `["codex:gpt-6.3-astra", "gemini:auto"]`), `overseer_strategy` (`"all"` or `"rotate"`), `verifier_provider`, or `verifier_model` (supports `codex`, `claude`, `gemini`, `opencode`, `copilot`, `cursor-agent`, `amp`, `cline`, `pi`, and `openai-compatible`). Prefer overseers from a different vendor than your own model to avoid shared blind spots.
+4. Optional per-review model selection (owner opt-in): by default `policy.allow_agent_model_override` is `false`. When the owner enables it, call `trueground_status` (or `trueground models --json`) to inspect detected and catalog models, then pass `reviewer_provider`, `reviewer_model`, `reviewer_effort`, `overseers`, `overseer_strategy`, `verifier_provider`, or `verifier_model` (working agents cannot disable an enabled Pass 3 verifier). Prefer overseers from a different vendor than your own model.
 
 ## Epistemic Tools
 

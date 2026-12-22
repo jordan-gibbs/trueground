@@ -10,7 +10,7 @@ import {
   upsertHypothesis
 } from "./ontology.mjs";
 import { runReview } from "./review.mjs";
-import { TruegroundError, findWorkspaceRoot, listProjects, loadProject, mutateProject } from "./store.mjs";
+import { TruegroundError, deriveProjectIdFromCwd, findWorkspaceRoot, listProjects, loadProject, mutateProject } from "./store.mjs";
 import { runDecisionWatches, searchLocalEvidence } from "./watch.mjs";
 
 const PROTOCOL_VERSION = "2024-11-05";
@@ -52,8 +52,8 @@ export const MCP_TOOLS = [
         },
         verifier_provider: {
           type: "string",
-          enum: ["codex", "claude", "gemini", "opencode", "copilot", "cursor-agent", "amp", "cline", "pi", "openai-compatible", "none"],
-          description: "Optional Pass 3 verifier provider override."
+          enum: ["codex", "claude", "gemini", "opencode", "copilot", "cursor-agent", "amp", "cline", "pi", "openai-compatible"],
+          description: "Optional Pass 3 verifier provider override (requires owner policy.allow_agent_model_override=true; working agents cannot disable an enabled verifier)."
         },
         verifier_model: { type: "string", description: "Optional Pass 3 verifier model override." }
       }
@@ -66,7 +66,8 @@ export const MCP_TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        project: { type: "string", description: "Project ID (omit to list all projects)." }
+        project: { type: "string", description: "Project ID (omit to inspect active workspace project and list all projects)." },
+        workspace: { type: "string", description: "Optional repository/workspace path to resolve the workspace-scoped project ID." }
       }
     }
   },
@@ -78,6 +79,7 @@ export const MCP_TOOLS = [
       type: "object",
       properties: {
         project: { type: "string" },
+        workspace: { type: "string" },
         section: { type: "string", enum: ["all", "axioms", "obsolete", "hypotheses", "decisions", "checks", "research"], default: "all" }
       }
     }
@@ -91,6 +93,7 @@ export const MCP_TOOLS = [
       required: ["statement", "subject"],
       properties: {
         project: { type: "string" },
+        workspace: { type: "string" },
         id: { type: "string", description: "Existing hypothesis ID to update (omit to register new)." },
         statement: { type: "string" },
         subject: { type: "string" },
@@ -113,6 +116,7 @@ export const MCP_TOOLS = [
       required: ["title", "goal", "choice", "would_reconsider_if"],
       properties: {
         project: { type: "string" },
+        workspace: { type: "string" },
         id: { type: "string" },
         title: { type: "string" },
         goal: { type: "string" },
@@ -134,6 +138,7 @@ export const MCP_TOOLS = [
       type: "object",
       properties: {
         project: { type: "string" },
+        workspace: { type: "string" },
         live: { type: "boolean", default: false }
       }
     }
@@ -164,7 +169,7 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, defaultCwd
       result: {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: "trueground", version: "1.1.1" }
+        serverInfo: { name: "trueground", version: "1.1.2" }
       }
     };
   }
@@ -180,54 +185,78 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, defaultCwd
 
     try {
       const cfg = loadConfig(stateDir);
-      const projectId = args.project || cfg.default_project || "default";
+      const explicitProject = args.project && String(args.project).trim() ? String(args.project).trim() : null;
+      let resolvedWorkspace = null;
+      if (args.workspace !== undefined && args.workspace !== null && String(args.workspace).trim()) {
+        const cand = path.resolve(String(args.workspace).trim());
+        if (!fs.existsSync(cand) || !fs.statSync(cand).isDirectory()) {
+          throw new TruegroundError("INVALID_WORKSPACE", `Workspace directory does not exist: "${args.workspace}".`, 2);
+        }
+        resolvedWorkspace = cand;
+      }
+      const preferDefaultCwd = cfg.setup?.scope === "global" || !cfg.default_workspace;
+      if (!resolvedWorkspace && preferDefaultCwd && defaultCwd) {
+        const resolvedCwd = path.resolve(defaultCwd);
+        const homeLower = path.resolve(os.homedir()).toLowerCase();
+        const rootLower = path.parse(resolvedCwd).root.toLowerCase();
+        if (resolvedCwd.toLowerCase() !== homeLower && resolvedCwd.toLowerCase() !== rootLower && fs.existsSync(resolvedCwd)) {
+          resolvedWorkspace = findWorkspaceRoot(resolvedCwd).root;
+        }
+      }
+      if (!resolvedWorkspace && cfg.default_workspace) {
+        resolvedWorkspace = cfg.default_workspace;
+      }
+
+      const configuredDefaultProject = cfg.default_project && cfg.default_project !== "default" ? cfg.default_project : null;
+      const projectId =
+        explicitProject ||
+        configuredDefaultProject ||
+        (resolvedWorkspace ? deriveProjectIdFromCwd(findWorkspaceRoot(resolvedWorkspace).root) : "default");
       const effEvDir = evidenceDir || cfg.evidence_dir || null;
       let data;
 
       if (toolName === "trueground_review") {
-        const allowModelOverride = cfg.policy?.allow_agent_model_override !== false;
-        const allowWebOverride = cfg.policy?.allow_agent_web_override !== false;
+        const allowModelOverride = cfg.policy?.allow_agent_model_override === true;
+        const allowWebOverride = cfg.policy?.allow_agent_web_override === true;
         const webAllowed = cfg.reviewer?.web !== false;
         const revProv = allowModelOverride && args.reviewer_provider ? String(args.reviewer_provider).trim() : null;
         const verProv = allowModelOverride && args.verifier_provider ? String(args.verifier_provider).trim() : null;
-        const parsedOverseers = allowModelOverride && Array.isArray(args.overseers) && args.overseers.length > 0
-          ? parseOverseerList(args.overseers)
-          : null;
+        let parsedOverseers = null;
+        if (allowModelOverride && Array.isArray(args.overseers) && args.overseers.length > 0) {
+          for (const rawOv of args.overseers) {
+            if (typeof rawOv !== "string") {
+              throw new TruegroundError(
+                "INVALID_INPUT",
+                "MCP overseers entries must be string specs (e.g. 'codex:gpt-6.3-astra'); object-form endpoint overrides are not permitted via MCP.",
+                2
+              );
+            }
+          }
+          parsedOverseers = parseOverseerList(args.overseers);
+        }
         const ovStrat = allowModelOverride && args.overseer_strategy ? String(args.overseer_strategy).trim() : null;
-        if (revProv && !VALID_PROVIDERS.has(revProv)) {
+        if (revProv && (!VALID_PROVIDERS.has(revProv) || revProv === "fake")) {
           throw new TruegroundError("INVALID_PROVIDER", `Unsupported reviewer_provider "${revProv}".`, 2);
         }
-        if (verProv && !VALID_VERIFIER_PROVIDERS.has(verProv)) {
+        if (verProv === "none" && cfg.verifier?.enabled !== false) {
+          throw new TruegroundError(
+            "OVERRIDE_FORBIDDEN",
+            "Working agents cannot disable an enabled Pass 3 verifier via MCP. Configure verifier.enabled=false as the owner if desired.",
+            2
+          );
+        }
+        if (verProv && (!VALID_VERIFIER_PROVIDERS.has(verProv) || verProv === "fake")) {
           throw new TruegroundError("INVALID_PROVIDER", `Unsupported verifier_provider "${verProv}".`, 2);
         }
         if (parsedOverseers) {
           for (const ov of parsedOverseers) {
-            if (!VALID_PROVIDERS.has(ov.provider)) {
+            if (!VALID_PROVIDERS.has(ov.provider) || ov.provider === "fake") {
               throw new TruegroundError("INVALID_PROVIDER", `Unsupported overseer provider "${ov.provider}".`, 2);
             }
           }
         }
         if (ovStrat && !VALID_OVERSEER_STRATEGIES.has(ovStrat)) {
           throw new TruegroundError("INVALID_INPUT", `Unsupported overseer_strategy "${ovStrat}".`, 2);
-        }
-
-        let mcpWorkspace = null;
-        if (args.workspace && String(args.workspace).trim()) {
-          const cand = path.resolve(String(args.workspace).trim());
-          if (fs.existsSync(cand) && fs.statSync(cand).isDirectory()) {
-            mcpWorkspace = cand;
-          }
-        }
-        if (!mcpWorkspace) {
-          const existingProj = loadProject(stateDir, projectId);
-          if (!existingProj?.workspace && !cfg.default_workspace && defaultCwd) {
-            const resolvedCwd = path.resolve(defaultCwd);
-            const homeLower = path.resolve(os.homedir()).toLowerCase();
-            const rootLower = path.parse(resolvedCwd).root.toLowerCase();
-            if (resolvedCwd.toLowerCase() !== homeLower && resolvedCwd.toLowerCase() !== rootLower && fs.existsSync(resolvedCwd)) {
-              mcpWorkspace = findWorkspaceRoot(resolvedCwd).root;
-            }
-          }
         }
 
         data = runReview({
@@ -238,7 +267,7 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, defaultCwd
           workItem: args.work_item || "",
           phase: args.phase || "deciding",
           constraints: Array.isArray(args.constraints) ? args.constraints : [],
-          workspace: mcpWorkspace,
+          workspace: resolvedWorkspace,
           web: webAllowed ? (allowWebOverride && args.web !== undefined ? Boolean(args.web) : null) : false,
           skipBlind: Boolean(args.skip_blind),
           reviewerProvider: revProv,
@@ -248,6 +277,7 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, defaultCwd
           overseerStrategy: ovStrat,
           verifierProvider: verProv,
           verifierModel: allowModelOverride && args.verifier_model !== undefined ? args.verifier_model : null,
+          totalTimeoutMs: 390_000,
           evidenceDir: effEvDir,
           fakeHandler
         });
@@ -265,7 +295,7 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, defaultCwd
           overseers: Array.isArray(cfg.overseers) ? cfg.overseers : [],
           overseer_strategy: cfg.overseer_strategy || "all",
           verifier: { provider: cfg.verifier.provider, model: cfg.verifier.model, enabled: cfg.verifier.enabled !== false },
-          allow_agent_model_override: cfg.policy?.allow_agent_model_override !== false,
+          allow_agent_model_override: cfg.policy?.allow_agent_model_override === true,
           ...(availableProviders ? { hydrated_providers: availableProviders } : {})
         };
         if (!args.project) {
@@ -298,7 +328,7 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, defaultCwd
             : { project_id: projectId, exists: false, models: modelSummary };
         }
       } else if (toolName === "trueground_ontology") {
-        const proj = loadProject(stateDir, projectId, { createIfMissing: true });
+        const proj = loadProject(stateDir, projectId, { createIfMissing: true, workspace: resolvedWorkspace });
         const sec = args.section || "all";
         if (sec === "axioms") data = { axioms: proj.ontology.axioms.filter((a) => a.status !== "obsolete") };
         else if (sec === "obsolete") data = { obsolete_premises: proj.ontology.axioms.filter((a) => a.status === "obsolete") };
@@ -326,7 +356,8 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, defaultCwd
             evidence: builderEvidence,
             linkedDecisionIds: Array.isArray(args.linked_decision_ids) ? args.linked_decision_ids : [],
             by: "builder_mcp"
-          })
+          }),
+          { workspace: resolvedWorkspace }
         );
         data = requestedStatus !== safeStatus
           ? { ...result, note: `Recorded as "${safeStatus}". Independent confirmation/falsification happens via trueground_review or owner CLI/UI.` }
@@ -346,7 +377,8 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, defaultCwd
             watch: args.watch || null,
             status: "draft",
             ownerApproved: false
-          })
+          }),
+          { workspace: resolvedWorkspace }
         );
         data = { decision: result, note: "Recorded as draft. Owner approves via trueground decide / Owner Console." };
       } else if (toolName === "trueground_check_watches") {
