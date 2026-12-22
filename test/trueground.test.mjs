@@ -1457,7 +1457,7 @@ test("16. Round 2 security & isolation hardening: custom endpoint keys, fake/obj
     const statusB = JSON.parse(spawnSync(process.execPath, [CLI_PATH, "status", "--state", stateDir, "--json"], { cwd: repoB, encoding: "utf8" }).stdout);
     assert.notEqual(statusA.project_id, statusB.project_id);
     assert.equal(statusA.active_purposes.length, 1);
-    assert.equal(path.resolve(statusA.workspace), path.resolve(repoA));
+    assert.equal(fs.realpathSync(statusA.workspace), fs.realpathSync(repoA));
     assert.equal(statusB.exists, false);
 
     // 4. Stop-hook edge cases: failed subsequent MCP review, git branch mutation, multiline ls, and block_on_minor with unsubstantiated verifier note!
