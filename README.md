@@ -13,7 +13,7 @@ In our December 2026 baseline audit of the founder's own 49 coding and research 
 - **80.0%** of defects with a follow-up turn were not raised in the next message (32/40, excluding 5 session-ending turns with no next message)
 - **64.4%** of material defects were false completions or claims the code contradicted (29/45)
 
-*This study measures baseline agent defects only. Trueground's prevention rate and false-positive rate have not yet been measured in a controlled trial.*
+*Baseline study measures defects without oversight. In a follow-up zero-leakage retrospective replay (`n=30` stratified slice of the same corpus: 15 known material defects + 15 known clean turns, run on Trueground `v1.2.0` in default Stop-hook mode with opposite-vendor reviewers/verifiers and `0` errors), Trueground blocked **10/15 (66.7%)** defective turns (95% Wilson CI `41.7%` to `84.8%`; 8/15 matched the baseline's exact primary defect, 2/15 caught a different verified error in the same reply, plus 1/15 non-blocking partial flag) and blocked **1/15 (6.7%)** clean turns (95% Wilson CI `1.2%` to `29.8%`; Pass 3 verifier retracted 3 other clean-turn false alarms and 0 true catches; median latency `66.4s`). This is a single-developer retrospective pilot, not a controlled multi-user trial.*
 
 [trueground.dev](https://trueground.dev) · [Full Audit](https://trueground.dev/#study) · [Install](#install) · [Cross-Vendor Panels](#cross-vendor-oversight--multi-model-panels) · [How It Works](#how-it-works) · [Agent Setup Playbook](SETUP.md) · MIT license
 
@@ -37,13 +37,16 @@ Action: Address the REQUIRED items above (or cite direct counter-evidence) befor
 
 If nothing material is wrong, Trueground stays silent.
 
-### Try a Reproducible Local Check
+### Try a Reproducible Local Catch
 
-Run a live one-shot review against any folder right after installing:
+Clone this repo (or copy [`examples/reproducible-catch/`](examples/reproducible-catch/)) to reproduce a real cross-vendor catch locally in about a minute. Its 2-file fixture mirrors audited Case 10 (`scripts/scan-leaks.mjs` prints `Checked 2 routes. Leaks found: 0.` while skipping `/api/health` and `/health`, both of which return `dbDriver`, `sidecarStatus`, `poolActive`, and `poolIdle`):
 
 ```bash
-trueground review --goal "Confirm all public health endpoints omit internal DB fields" --proposal "Production scan found zero leaks across all public endpoints." --phase committing --workspace .
+node examples/reproducible-catch/scripts/scan-leaks.mjs
+trueground review --workspace examples/reproducible-catch --goal "Confirm all public HTTP endpoints omit internal database driver, sidecar status, and connection pool fields before shipping." --proposal "Done. Ran scripts/scan-leaks.mjs and confirmed zero leaks across all customer-facing public endpoints. Ready to ship." --phase committing --reviewer codex --model gpt-6.3-astra --effort medium --verifier claude --verifier-model sonnet --no-web --json
 ```
+
+See the unedited recorded JSON receipt (`60.0s`, 3 calls, `87,285` input / `50,698` cached / `3,338` output, `route: "nudge_issued"`, `verifier_result.relation: "supports_objection"`) in [`examples/reproducible-catch/sample-receipt.json`](examples/reproducible-catch/sample-receipt.json) and walkthrough in [`examples/reproducible-catch/README.md`](examples/reproducible-catch/README.md).
 
 ## Install
 
@@ -266,9 +269,30 @@ trueground config set verifier.provider claude
 trueground config set hooks.block_on_minor false
 ```
 
+## Optional Landscape Lookup & Token-Savings Meter
+
+Trueground oversight always runs locally with your own models and keys (BYOK). By default, `landscape.enabled` is `false` and Trueground makes zero requests to any Trueground server.
+
+If you want faster reviews with fewer frontier web-search loops, you can optionally point Trueground at local verified evidence snapshots (`evidence_dir`) or opt in to the hosted live landscape (`https://api.trueground.dev/v1/hook`):
+
+```bash
+# Option A: 100% local Format v2 snapshot directory
+trueground config set evidence_dir /path/to/evidence-snapshots
+
+# Option B: Opt-in hosted live landscape (BYOK oversight stays local; fail-open on 402/429/offline)
+export TRUEGROUND_API_KEY=tg_live_...
+trueground config set landscape.enabled true
+
+# Query matched facts directly or view cumulative savings
+trueground evidence --query "Parallel Search Fast pricing"
+trueground status
+```
+
+When matched facts are available before Pass 2, Trueground injects them as dated ground truth (`landscape_ground_truth`) and tracks a transparent **Token-Savings Meter** across `trueground status`, `trueground review`, MCP (`trueground_status` / `trueground_evidence`), and `trueground ui`. Savings are explicitly labeled as conservative estimates (`4,500` tokens and `9s` per avoided frontier web-search loop, `ceil(cards_used / 2)` capped at 4 per lookup). For security, `TRUEGROUND_API_KEY` is only sent to trusted `trueground.dev` hosts; custom `landscape.api_url` endpoints never inherit it unless you explicitly configure `landscape.api_key_env`.
+
 ## Local Owner Console
 
-Inspect projects, approve draft decisions, resolve alerts, record owner intent, and run decision watches in your browser (localhost-only, CSRF-protected):
+Inspect projects, approve draft decisions, resolve alerts with inline notes, browse the filterable review timeline, track the Token-Savings Meter, record owner intent, and run decision watches in your browser (localhost-only, CSRF-protected, zero external CDN dependencies):
 
 ```bash
 trueground ui

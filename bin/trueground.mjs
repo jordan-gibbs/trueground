@@ -32,6 +32,7 @@ import {
   upsertHypothesis
 } from "../src/ontology.mjs";
 import { runReview } from "../src/review.mjs";
+import { lookupLandscapeEvidence, resolveLandscapeEndpoint } from "../src/landscape.mjs";
 import { detectProviders, resolveProviderEntrypoint } from "../src/runtime.mjs";
 import {
   TruegroundError,
@@ -136,7 +137,7 @@ function printHelp() {
     "",
     "Oversight & Epistemic Memory:",
     "  review      Run blind Pass 1 -> read-only Pass 2 (single or multi-vendor --overseers) -> Pass 3 verifier",
-    "  status      Show active intent, open alerts, failed checks, decisions, axioms, hypotheses",
+    "  status      Show active intent, open alerts, failed checks, decisions, axioms, hypotheses, and token savings",
     "  intent      Owner-only: establish, add_purpose, pivot, temp_exception, end_exception, revoke_purpose",
     "  ontology    View, add, or retire verified axioms and view obsolete premises",
     "  hypothesis  Pre-register or update a testable hypothesis with confirm/falsify criteria",
@@ -144,7 +145,7 @@ function printHelp() {
     "  watch       Check active living decisions against local evidence snapshots or --live web",
     "  resolve     Owner-only: resolve/withdraw an inbox alert or approve a draft decision",
     "  inbox       Show open owner inbox alerts across all projects or one project",
-    "  evidence    Search local Trueground Format v2 evidence snapshots",
+    "  evidence    Search local evidence snapshots and optional opt-in hosted landscape",
     "  ui          Launch localhost Owner Console (default port 4318)",
     "  mcp         Start JSON-RPC 2.0 stdio MCP server",
     "  hook        Internal hook runner: hook user-prompt | hook stop"
@@ -181,6 +182,10 @@ function formatReviewHuman(r) {
   if (r.token_usage?.totals && (r.token_usage.totals.input_tokens > 0 || r.token_usage.totals.output_tokens > 0)) {
     const t = r.token_usage.totals;
     lines.push(`Tokens: in=${t.input_tokens} (cached=${t.cached_input_tokens}) | out=${t.output_tokens}${t.provider_cost_usd ? ` | cost=$${t.provider_cost_usd}` : ""}`);
+  }
+  if (r.landscape && r.landscape.cards_used > 0) {
+    const s = r.landscape.savings;
+    lines.push(`Landscape: ${r.landscape.cards_used} verified card(s) in ${r.landscape.elapsed_ms}ms | est. ~${(s?.est_tokens_saved || 0).toLocaleString()} tokens & ${s?.est_web_searches_avoided || 0} web search(es) saved`);
   }
   return lines.join("\n");
 }
@@ -851,9 +856,16 @@ async function main() {
     }
   } else if (command === "evidence") {
     const evDir = flags["evidence-dir"] ? path.resolve(flags["evidence-dir"]) : cfg.evidence_dir;
-    const res = searchLocalEvidence(evDir, flags.q || flags.query?.[0] || "", { limit: Number.parseInt(flags.limit || "8", 10) });
-    output = res;
-    human = `Evidence (${res.domains.length} domains): ${res.matches.length} matches`;
+    const lim = Number.parseInt(flags.limit || "8", 10);
+    if (cfg.landscape?.enabled === true) {
+      const res = lookupLandscapeEvidence({ query: flags.q || flags.query?.[0] || "", config: cfg, evidenceDir: evDir, limit: lim });
+      output = { domains: res.domains, matches: res.cards, sources_used: res.sources_used, elapsed_ms: res.elapsed_ms };
+      human = `Evidence (${res.domains.length} domains, ${res.sources_used.join("+") || "none"}): ${res.cards.length} matches (${res.elapsed_ms}ms)`;
+    } else {
+      const res = searchLocalEvidence(evDir, flags.q || flags.query?.[0] || "", { limit: lim });
+      output = res;
+      human = `Evidence (${res.domains.length} domains): ${res.matches.length} matches`;
+    }
   } else if (command === "status") {
     const doc = loadProject(stateDir, projectId);
     if (!doc) {
@@ -864,13 +876,25 @@ async function main() {
         : all.map((p) => `${p.project_id} (rev ${p.revision}) | inbox:${p.open_inbox} | failed:${p.failed_checks} | reconsider:${p.reconsider_decisions}`).join("\n");
     } else {
       const ctx = buildCompactOntologyContext(doc);
-      output = { project_id: doc.project_id, workspace: doc.workspace, revision: doc.revision, ...ctx };
+      const sav = doc.savings_totals || null;
+      const lEp = resolveLandscapeEndpoint({ apiUrl: cfg.landscape?.api_url, apiKeyEnv: cfg.landscape?.api_key_env });
+      output = {
+        project_id: doc.project_id,
+        workspace: doc.workspace,
+        revision: doc.revision,
+        savings_totals: sav,
+        landscape: { enabled: cfg.landscape?.enabled === true, api_url: lEp.apiUrl, ready: cfg.landscape?.enabled === true && lEp.ready },
+        ...ctx
+      };
       human = [
         `Project: ${doc.project_id} (rev ${doc.revision}, workspace=${doc.workspace || "none"})`,
         `Purposes: ${ctx.active_purposes.map((p) => p.purpose).join(", ") || "none"}`,
         `Axioms: ${ctx.active_axioms.length} active, ${ctx.obsolete_premises.length} obsolete | Hypotheses: ${ctx.hypotheses.length}`,
         `Decisions: ${ctx.living_decisions.length} (${ctx.living_decisions.filter((d) => d.status === "reconsider").length} reconsider)`,
-        `Failed checks: ${ctx.outstanding_checks.filter((c) => c.status === "failed").length} | Open inbox: ${ctx.open_inbox.length}`
+        `Failed checks: ${ctx.outstanding_checks.filter((c) => c.status === "failed").length} | Open inbox: ${ctx.open_inbox.length}`,
+        ...(sav && sav.landscape_cards_used > 0
+          ? [`Token-savings meter: ${sav.landscape_cards_used} verified landscape cards | est. ~${sav.est_tokens_saved.toLocaleString()} tokens & ${sav.est_web_searches_avoided} web search(es) saved`]
+          : [])
       ].join("\n");
     }
   } else {

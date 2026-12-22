@@ -28,9 +28,9 @@ Skip `trueground_review` for trivial edits, typo fixes, formatting, or simple fi
 
 ## Epistemic Tools
 
-- `trueground_status`: read active owner goals, open alerts, failed checks, living decisions needing reconsideration, active model config, and cached hydrated providers.
+- `trueground_status`: read active owner goals, open alerts, failed checks, living decisions needing reconsideration, Token-Savings Meter totals, active model config, and cached hydrated providers.
 - `trueground_ontology`: inspect active axioms, obsolete premises, hypotheses, decisions, checks, and saved research notes.
 - `trueground_hypothesis`: pre-register risky assumptions with explicit `confirm_if` and `falsify_if` criteria before running experiments.
 - `trueground_decide`: draft a living decision with `premise_ids` and `would_reconsider_if`. Only the owner can approve decisions or mutate project intent.
 - `trueground_check_watches`: check active living decisions against local snapshots or live web search.
-- `trueground_evidence`: query local read-only Format v2 evidence snapshots if configured.
+- `trueground_evidence`: query local Format v2 evidence snapshots and (only when explicitly enabled by the owner) hosted Trueground landscape cards, recording conservative estimated token savings.

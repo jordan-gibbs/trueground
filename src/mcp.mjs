@@ -4,6 +4,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { parseOverseerList, readCachedModelCatalog } from "./catalog.mjs";
 import { VALID_OVERSEER_STRATEGIES, VALID_PROVIDERS, VALID_VERIFIER_PROVIDERS, loadConfig } from "./config.mjs";
+import { accumulateSavingsTotals, estimateLandscapeSavings, lookupLandscapeEvidence, resolveLandscapeEndpoint } from "./landscape.mjs";
 import {
   buildCompactOntologyContext,
   recordLivingDecision,
@@ -158,7 +159,7 @@ export const MCP_TOOLS = [
   }
 ];
 
-export function handleMcpRequest(msg, { stateDir, evidenceDir = null, defaultCwd = process.cwd(), fakeHandler = null } = {}) {
+export function handleMcpRequest(msg, { stateDir, evidenceDir = null, defaultCwd = process.cwd(), fakeHandler = null, landscapeTransport = null } = {}) {
   const id = msg?.id ?? null;
   const method = msg?.method;
 
@@ -169,7 +170,7 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, defaultCwd
       result: {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: "trueground", version: "1.1.2" }
+        serverInfo: { name: "trueground", version: "1.2.0" }
       }
     };
   }
@@ -279,7 +280,8 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, defaultCwd
           verifierModel: allowModelOverride && args.verifier_model !== undefined ? args.verifier_model : null,
           totalTimeoutMs: 390_000,
           evidenceDir: effEvDir,
-          fakeHandler
+          fakeHandler,
+          landscapeTransport
         });
       } else if (toolName === "trueground_status") {
         const cachedCatalog = readCachedModelCatalog(stateDir);
@@ -298,18 +300,30 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, defaultCwd
           allow_agent_model_override: cfg.policy?.allow_agent_model_override === true,
           ...(availableProviders ? { hydrated_providers: availableProviders } : {})
         };
+        const landscapeEp = resolveLandscapeEndpoint({
+          apiUrl: cfg.landscape?.api_url,
+          apiKeyEnv: cfg.landscape?.api_key_env
+        });
+        const landscapeStatus = {
+          enabled: cfg.landscape?.enabled === true,
+          api_url: landscapeEp.apiUrl,
+          ready: cfg.landscape?.enabled === true ? landscapeEp.ready : false,
+          local_evidence_dir: effEvDir
+        };
         if (!args.project) {
           const all = listProjects(stateDir);
           const defProj = loadProject(stateDir, projectId);
           data = {
             default_project: projectId,
             models: modelSummary,
+            landscape: landscapeStatus,
             projects: all,
             current: defProj
               ? {
                   project_id: defProj.project_id,
                   workspace: defProj.workspace,
                   revision: defProj.revision,
+                  savings_totals: defProj.savings_totals || null,
                   ...buildCompactOntologyContext(defProj)
                 }
               : null
@@ -322,10 +336,12 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, defaultCwd
                 workspace: proj.workspace,
                 revision: proj.revision,
                 models: modelSummary,
+                landscape: landscapeStatus,
+                savings_totals: proj.savings_totals || null,
                 ...buildCompactOntologyContext(proj),
                 latest_review: proj.reviews.length > 0 ? proj.reviews[proj.reviews.length - 1] : null
               }
-            : { project_id: projectId, exists: false, models: modelSummary };
+            : { project_id: projectId, exists: false, models: modelSummary, landscape: landscapeStatus };
         }
       } else if (toolName === "trueground_ontology") {
         const proj = loadProject(stateDir, projectId, { createIfMissing: true, workspace: resolvedWorkspace });
@@ -391,7 +407,45 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, defaultCwd
           fakeHandler
         });
       } else if (toolName === "trueground_evidence") {
-        data = searchLocalEvidence(effEvDir, args.query, { limit: Number.isInteger(args.limit) ? args.limit : 8 });
+        const lim = Number.isInteger(args.limit) ? args.limit : 8;
+        if (cfg.landscape?.enabled === true || landscapeTransport) {
+          const lRes = lookupLandscapeEvidence({
+            query: args.query,
+            config: cfg,
+            evidenceDir: effEvDir,
+            limit: lim,
+            timeoutMs: cfg.landscape?.timeout_ms || 2200,
+            transport: landscapeTransport
+          });
+          const savings = estimateLandscapeSavings({ cardsUsed: lRes.cards.length, latencyMs: lRes.elapsed_ms });
+          if (lRes.cards.length > 0) {
+            mutateProject(
+              stateDir,
+              projectId,
+              (doc) => accumulateSavingsTotals(doc, { cardsUsed: lRes.cards.length, localHits: lRes.local_hits, hostedHits: lRes.hosted_hits, savings }),
+              { workspace: resolvedWorkspace }
+            );
+          }
+          data = {
+            domains: lRes.domains,
+            matches: lRes.cards,
+            sources_used: lRes.sources_used,
+            elapsed_ms: lRes.elapsed_ms,
+            savings
+          };
+        } else {
+          const localRes = searchLocalEvidence(effEvDir, args.query, { limit: lim });
+          const savings = estimateLandscapeSavings({ cardsUsed: localRes.matches.length });
+          if (localRes.matches.length > 0) {
+            mutateProject(
+              stateDir,
+              projectId,
+              (doc) => accumulateSavingsTotals(doc, { cardsUsed: localRes.matches.length, localHits: localRes.matches.length, hostedHits: 0, savings }),
+              { workspace: resolvedWorkspace }
+            );
+          }
+          data = { ...localRes, savings };
+        }
       } else {
         return {
           jsonrpc: "2.0",

@@ -1,6 +1,7 @@
 import { inferVendor, parseOverseerList } from "./catalog.mjs";
 import { VALID_OVERSEER_STRATEGIES, loadConfig } from "./config.mjs";
 import { evaluateIntentRelevance, recordOwnerIntentEvent } from "./intent.mjs";
+import { accumulateSavingsTotals, estimateLandscapeSavings, lookupLandscapeEvidence } from "./landscape.mjs";
 import {
   buildBlindContext,
   buildCompactOntologyContext,
@@ -50,7 +51,8 @@ function buildInvestigatePrompt({
   ownerPrompts = [],
   workspace,
   web,
-  evidenceDir
+  evidenceDir,
+  landscapeCards = []
 }) {
   const instructions = [
     "You are Trueground Pass 2 (independent adversarial investigator in a read-only sandbox).",
@@ -67,6 +69,9 @@ function buildInvestigatePrompt({
       : "Web search is disabled for this review; rely on direct workspace evidence and existing project state.",
     evidenceDir
       ? `Local Trueground evidence snapshots are available read-only at: ${evidenceDir}`
+      : "",
+    landscapeCards.length > 0
+      ? "LANDSCAPE GROUND TRUTH: Dated primary-source facts from Trueground landscape are included below under landscape_ground_truth. Use them directly first to avoid redundant web searches; run live web search only if a claim is uncovered or requires verification newer than the card date."
       : "",
     "",
     "EPISTEMIC RULES:",
@@ -100,6 +105,7 @@ function buildInvestigatePrompt({
         proposal,
         work_item: workItem || null,
         owner_messages: Array.isArray(ownerPrompts) && ownerPrompts.length > 0 ? ownerPrompts.slice(-10) : [],
+        ...(landscapeCards.length > 0 ? { landscape_ground_truth: landscapeCards } : {}),
         blind_opinion: blindOpinion || null,
         project_state: ontologyContext
       },
@@ -208,6 +214,7 @@ export function runReview({
   evidenceDir = null,
   notify = null,
   fakeHandler = null,
+  landscapeTransport = null,
   timeoutMs = null,
   totalTimeoutMs = null,
   now = nowIso
@@ -324,6 +331,7 @@ export function runReview({
   let panelSummary = null;
   let verifierSkipReason = null;
   let verifierError = null;
+  let landscapeRes = null;
   let inv = {};
   let validVerdict = false;
   let obj = {};
@@ -339,6 +347,20 @@ export function runReview({
       calls += 1;
     }
 
+    const shouldQueryLandscape =
+      cfg.landscape?.inject_into_reviews !== false &&
+      (Boolean(effectiveEvidenceDir) || cfg.landscape?.enabled === true || typeof landscapeTransport === "function");
+    if (shouldQueryLandscape) {
+      landscapeRes = lookupLandscapeEvidence({
+        query: `${goal}\n${workItem || ""}\n${proposal}`.slice(0, 1200),
+        config: cfg,
+        evidenceDir: effectiveEvidenceDir,
+        limit: 6,
+        timeoutMs: cfg.landscape?.timeout_ms || 2200,
+        transport: landscapeTransport
+      });
+    }
+
     const invPrompt = buildInvestigatePrompt({
       goal,
       phase,
@@ -350,7 +372,8 @@ export function runReview({
       ownerPrompts,
       workspace: effectiveWorkspace,
       web: effectiveWeb,
-      evidenceDir: effectiveEvidenceDir
+      evidenceDir: effectiveEvidenceDir,
+      landscapeCards: landscapeRes?.cards || []
     });
 
     const leadInv = runtime.runInvestigate({
@@ -923,6 +946,34 @@ export function runReview({
       doc.usage_totals.provider_cost_usd = Math.round(((doc.usage_totals.provider_cost_usd || 0) + tokenUsage.totals.provider_cost_usd) * 1_000_000) / 1_000_000;
       doc.usage_totals.calls += calls;
 
+      let landscapeSummary = null;
+      if (landscapeRes) {
+        const cardsUsed = landscapeRes.cards?.length || 0;
+        const webSearchesRun = invRes?.trace?.web_searches?.length || 0;
+        const savings = estimateLandscapeSavings({
+          cardsUsed,
+          webSearchesRun,
+          latencyMs: landscapeRes.elapsed_ms
+        });
+        accumulateSavingsTotals(doc, {
+          cardsUsed,
+          localHits: landscapeRes.local_hits || 0,
+          hostedHits: landscapeRes.hosted_hits || 0,
+          savings,
+          fromReview: true
+        });
+        landscapeSummary = {
+          status: landscapeRes.status,
+          cards_used: cardsUsed,
+          local_hits: landscapeRes.local_hits || 0,
+          hosted_hits: landscapeRes.hosted_hits || 0,
+          sources_used: landscapeRes.sources_used || [],
+          elapsed_ms: landscapeRes.elapsed_ms || 0,
+          ...(landscapeRes.skipped_reason ? { skipped_reason: landscapeRes.skipped_reason } : {}),
+          savings
+        };
+      }
+
       const record = {
         revision: rev,
         timestamp: ts,
@@ -954,6 +1005,7 @@ export function runReview({
         verifier_result: verRes?.data || null,
         ontology_delta: delta,
         token_usage: tokenUsage,
+        ...(landscapeSummary ? { landscape: landscapeSummary } : {}),
         elapsed_ms: Date.now() - startAll,
         calls
       };

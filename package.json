@@ -1,6 +1,6 @@
 {
   "name": "trueground",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "type": "module",
   "description": "Stop letting your agent grade its own work. Independent, read-only oversight, cross-vendor panels, live web checks, and local project memory for AI coding agents.",
   "homepage": "https://trueground.dev",
@@ -46,6 +46,7 @@
     "./config": "./src/config.mjs",
     "./adapters": "./src/adapters.mjs",
     "./hooks": "./src/hooks.mjs",
+    "./landscape": "./src/landscape.mjs",
     "./mcp": "./src/mcp.mjs",
     "./runtime": "./src/runtime.mjs"
   },

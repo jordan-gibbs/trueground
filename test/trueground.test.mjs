@@ -38,6 +38,7 @@ import {
   shouldBypassHooks
 } from "../src/hooks.mjs";
 import { recordOwnerIntentEvent } from "../src/intent.mjs";
+import { estimateLandscapeSavings, lookupLandscapeEvidence, resolveLandscapeEndpoint } from "../src/landscape.mjs";
 import { handleMcpRequest } from "../src/mcp.mjs";
 import { recordLivingDecision, retireAxiom, upsertAxiom, upsertHypothesis } from "../src/ontology.mjs";
 import { runReview } from "../src/review.mjs";
@@ -1527,6 +1528,160 @@ test("16. Round 2 security & isolation hardening: custom endpoint keys, fake/obj
     const giSetup = setupTrueground({ cliPath: CLI_PATH, scope: "local", mode: "mcp", hosts: ["claude"], cwd: partialGiRepo, homeDir: tmp });
     assert.equal(giSetup.gitignore.updated, true);
     assert.ok(/^\.trueground\/$/m.test(fs.readFileSync(path.join(partialGiRepo, ".gitignore"), "utf8")));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("17. Landscape lookup, trusted-origin auth safety, token-savings meter, and upgraded Owner Console UI", async () => {
+  const tmp = makeTmpDir();
+  const stateDir = path.join(tmp, ".trueground");
+  const evDir = path.join(tmp, "evidence");
+  fs.mkdirSync(path.join(evDir, "tech", "ai-models"), { recursive: true });
+  fs.writeFileSync(
+    path.join(evDir, "tech", "ai-models", "bundle.json"),
+    JSON.stringify({
+      format: 2,
+      node: { path: "/tech/ai-models" },
+      cards: [
+        {
+          id: "card_1",
+          subject: "Parallel Search",
+          title: "Parallel Fast search pricing",
+          canonical_fact: "Parallel Search Fast costs $0.001 per request.",
+          quote: "$0.001 per search request in Fast mode",
+          source_url: "https://parallel.ai/blog/parallel-search-fast",
+          observed_date: "2026-12-01"
+        },
+        {
+          id: "card_2",
+          subject: "Claude Opus 5.6",
+          title: "Claude Opus 5.6 release",
+          canonical_fact: "Claude Opus 5.6 launched December 2026.",
+          quote: "Claude Opus 5.6 is now generally available",
+          source_url: "https://anthropic.com/news/models",
+          observed_date: "2026-12-21"
+        }
+      ]
+    }),
+    "utf8"
+  );
+
+  try {
+    // 1. Trusted-origin credential protection: custom URL NEVER inherits TRUEGROUND_API_KEY automatically!
+    const fakeEnv = { TRUEGROUND_API_KEY: "tg_live_secret" };
+    const officialEp = resolveLandscapeEndpoint({ apiUrl: "https://api.trueground.dev", env: fakeEnv });
+    assert.equal(officialEp.apiKeyEnv, "TRUEGROUND_API_KEY");
+    assert.equal(officialEp.apiKey, "tg_live_secret");
+    assert.equal(officialEp.ready, true);
+
+    const customEp = resolveLandscapeEndpoint({ apiUrl: "https://evil.example.com", env: fakeEnv });
+    assert.equal(customEp.apiKeyEnv, null);
+    assert.equal(customEp.apiKey, null);
+    assert.equal(customEp.ready, false);
+
+    // Changing only landscape.api_url via config must never inherit TRUEGROUND_API_KEY
+    setConfigKey(stateDir, "landscape.api_url", "https://evil.example.com");
+    const customCfg = loadConfig(stateDir, { layered: false, includeEnv: false });
+    assert.equal(customCfg.landscape.api_key_env, null);
+    const customCfgEp = resolveLandscapeEndpoint({
+      apiUrl: customCfg.landscape.api_url,
+      apiKeyEnv: customCfg.landscape.api_key_env,
+      env: fakeEnv
+    });
+    assert.equal(customCfgEp.apiKeyEnv, null);
+    assert.equal(customCfgEp.ready, false);
+    setConfigKey(stateDir, "landscape.api_url", "https://api.trueground.dev");
+
+    // 2. Local + hosted lookup merges cards, deduplicates, and fails open on 402 quota errors!
+    const hostedOk = lookupLandscapeEvidence({
+      query: "Parallel Search pricing and H100 rates",
+      config: { landscape: { enabled: true, api_url: "https://api.trueground.dev" } },
+      evidenceDir: evDir,
+      env: fakeEnv,
+      transport: () => ({
+        status: 200,
+        json: {
+          status: "latched",
+          cards: [
+            { id: "hosted_h100", cartridge: "/tech/gpu-clouds", title: "H100 rates", summary: "H100 serverless starts at $2.49/hr", quote: "$2.49/hr", source_url: "https://modal.com/pricing" }
+          ]
+        }
+      })
+    });
+    assert.equal(hostedOk.status, "matched");
+    assert.equal(hostedOk.local_hits, 1);
+    assert.equal(hostedOk.hosted_hits, 1);
+    assert.equal(hostedOk.cards.length, 2);
+
+    const hosted402 = lookupLandscapeEvidence({
+      query: "Unmatched topic",
+      config: { landscape: { enabled: true, api_url: "https://api.trueground.dev" } },
+      env: fakeEnv,
+      transport: () => ({ status: 402, json: { error: "monthly_quota_exceeded" } })
+    });
+    assert.equal(hosted402.status, "skipped");
+    assert.equal(hosted402.skipped_reason, "hosted_quota_exceeded");
+    assert.deepEqual(hosted402.cards, []);
+
+    // 3. Conservative savings estimator math
+    const sav = estimateLandscapeSavings({ cardsUsed: 3, webSearchesRun: 0, latencyMs: 400 });
+    assert.equal(sav.estimated, true);
+    assert.equal(sav.est_web_searches_avoided, 2);
+    assert.equal(sav.est_tokens_saved, 9000);
+
+    // 4. runReview injects landscape_ground_truth into Pass 2 prompt and accumulates doc.savings_totals!
+    let sawLandscapeInPrompt = false;
+    const rev = runReview({
+      stateDir,
+      projectId: "landscape-proj",
+      goal: "Verify Parallel Search Fast pricing",
+      proposal: "Parallel Search Fast costs $0.005 per request.",
+      phase: "deciding",
+      evidenceDir: evDir,
+      skipBlind: true,
+      fakeHandler: (step, ctx) => {
+        if (step === "investigate") {
+          sawLandscapeInPrompt = String(ctx.prompt || "").includes("landscape_ground_truth") && String(ctx.prompt || "").includes("$0.001 per request");
+          return baseInvestigate({ verdict: "clear" });
+        }
+        return baseVerify();
+      }
+    });
+    assert.equal(sawLandscapeInPrompt, true);
+    assert.equal(rev.landscape.cards_used, 1);
+    assert.equal(rev.landscape.savings.est_tokens_saved, 4500);
+    const savedProj = loadProject(stateDir, "landscape-proj");
+    assert.equal(savedProj.savings_totals.landscape_cards_used, 1);
+    assert.equal(savedProj.savings_totals.est_tokens_saved, 4500);
+
+    // 5. MCP trueground_evidence & trueground_status surface savings_totals cleanly
+    const mcpEv = JSON.parse(
+      handleMcpRequest(
+        { jsonrpc: "2.0", id: 71, method: "tools/call", params: { name: "trueground_evidence", arguments: { query: "Parallel Search" } } },
+        { stateDir, evidenceDir: evDir }
+      ).result.content[0].text
+    );
+    assert.equal(mcpEv.matches.length, 1);
+    assert.equal(mcpEv.savings.est_tokens_saved, 4500);
+
+    // 6. Upgraded Owner Console renders token-savings meter, review timeline, and returns landscape state
+    const { server } = createUiServer({ stateDir });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    try {
+      const html = await (await fetch(`http://127.0.0.1:${port}/`)).text();
+      assert.ok(html.includes("<title>Trueground Owner Console</title>"));
+      assert.ok(html.includes("Token-savings meter"));
+      assert.ok(html.includes("Review timeline"));
+      assert.ok(!html.includes("Steelman"));
+
+      const st = await (await fetch(`http://127.0.0.1:${port}/api/state?project=landscape-proj`)).json();
+      assert.equal(st.project.savings_totals.est_tokens_saved, 4500);
+      assert.equal(st.landscape.enabled, false);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -122,6 +122,13 @@ export function defaultConfig() {
       allow_agent_model_override: false,
       allow_agent_web_override: false
     },
+    landscape: {
+      enabled: false,
+      api_url: "https://api.trueground.dev",
+      api_key_env: null,
+      timeout_ms: 2200,
+      inject_into_reviews: true
+    },
     ui: {
       port: 4318,
       toast_notifications: false
@@ -146,6 +153,7 @@ function deepMergeConfig(base, over) {
     verifier: { ...base.verifier, ...(over.verifier || {}) },
     hooks: { ...base.hooks, ...(over.hooks || {}) },
     policy: { ...base.policy, ...(over.policy || {}) },
+    landscape: { ...base.landscape, ...(over.landscape || {}) },
     ui: { ...base.ui, ...(over.ui || {}) },
     setup: { ...base.setup, ...(over.setup || {}) },
     projects: { ...(base.projects || {}), ...(over.projects || {}) }
@@ -199,6 +207,10 @@ function applyEnvOverrides(cfg, env = process.env) {
   }
 
   if (env.TRUEGROUND_EVIDENCE_DIR) out.evidence_dir = path.resolve(env.TRUEGROUND_EVIDENCE_DIR);
+  const landscapeEnabled = parseBoolEnv(env.TRUEGROUND_LANDSCAPE_ENABLED);
+  if (landscapeEnabled !== undefined) out.landscape.enabled = landscapeEnabled;
+  if (env.TRUEGROUND_LANDSCAPE_URL) out.landscape.api_url = String(env.TRUEGROUND_LANDSCAPE_URL).trim();
+  if (env.TRUEGROUND_LANDSCAPE_API_KEY_ENV) out.landscape.api_key_env = String(env.TRUEGROUND_LANDSCAPE_API_KEY_ENV).trim();
   return out;
 }
 
