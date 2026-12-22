@@ -8,7 +8,7 @@
 
 Trueground puts a second frontier model outside the chat. It reads your goals, your actual files, and the live web, then tells you what your agent got wrong before you build on it.
 
-In our December 2026 audit of 90 substantive turns across 49 real sessions (Claude Code, Codex, and Antigravity; one developer's sessions, audited by GPT-6.2 Sol):
+In our December 2026 survey of frontier models (GPT-6.3 Astra, Claude Opus 5.5 / Fable 5.2, and Gemini 4 Neon; 90 equal-weighted substantive turns across 49 real sessions, audited by GPT-6.2 Sol):
 - **50.0%** of agent turns had a material defect (45/90, 95% CI 39.9% to 60.1%)
 - **82.2%** of those defects were not raised in the user's next message (37/45)
 - **64.4%** of those defects were false completions or claims the code contradicted (29/45)
