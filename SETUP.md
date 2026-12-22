@@ -36,7 +36,7 @@ Unless the user already specified all preferences in their prompt, send **one br
    - `hooks+mcp` (recommended for Claude Code: automatic `UserPromptSubmit` + `Stop` hooks plus MCP tools)
    - `prompt+mcp` (recommended for Codex, Gemini CLI, Cursor, Antigravity, OpenCode, Copilot, Amp, Cline, Pi, or Claude Code without hooks: wires MCP + a clean removable prompt block)
    - `mcp` (MCP tools only, zero hooks, zero prompt edits)
-4. **Reviewer & Verifier models:** show the recommended pair and top live usable models from `trueground models --refresh --json` (for example: `codex:gpt-6.3-astra` reviewer + `claude` verifier, or `claude:opus` reviewer + `claude:sonnet` verifier if only Claude is installed). Note whether live web search is enabled (default `true`).
+4. **Reviewer, Multi-Vendor Panel & Verifier models:** show the recommended opposite-vendor pair (and multi-vendor `recommended.panel` if 2+ opposite-vendor CLIs are installed) plus top live usable models from `trueground models --refresh --json` (for example: `codex:gpt-6.3-astra` reviewer + `claude` verifier, a multi-vendor panel `codex:gpt-6.3-astra,gemini:auto` with `--strategy all` or `rotate`, or `claude:opus` reviewer + `claude:sonnet` verifier if only Claude is installed). Note whether live web search is enabled (default `true`).
 
 ## Step 3: Run Non-Interactive Setup
 
@@ -47,9 +47,11 @@ trueground setup --non-interactive \
   --scope <global|local> \
   --mode <hooks+mcp|prompt+mcp|mcp> \
   --host <host1[,host2]> \
-  --reviewer <codex|claude|gemini|opencode|copilot|cursor-agent|amp|cline|pi|openai-compatible> \
+  [--reviewer <codex|claude|gemini|opencode|copilot|cursor-agent|amp|cline|pi|openai-compatible>] \
   [--model <model>] \
   [--effort <low|medium|high|xhigh|max>] \
+  [--panel | --overseers <provider[:model[@effort]],...>] \
+  [--strategy <all|rotate>] \
   [--verifier <claude|codex|gemini|opencode|copilot|cursor-agent|amp|cline|pi|openai-compatible|none>] \
   [--verifier-model <model>] \
   [--base-url <url>] \
@@ -59,6 +61,9 @@ trueground setup --non-interactive \
 ```
 
 Useful flags:
+- `--panel`: automatically select every installed opposite-vendor CLI as a multi-vendor overseer panel.
+- `--overseers codex:gpt-6.3-astra,gemini:auto`: explicitly configure multiple overseers from different vendors (repeatable or comma-separated).
+- `--strategy <all|rotate>`: `all` runs every overseer in Pass 2 and escalates vendor splits to Pass 3; `rotate` cycles vendors turn by turn.
 - `--no-web`: disable live web search during reviews.
 - `--no-verifier`: skip Pass 3 verifier (single-pass review only).
 - `--no-agent-model-override`: lock reviewer/verifier models to owner config only.

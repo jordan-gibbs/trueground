@@ -39,6 +39,7 @@ export const VALID_VERIFIER_PROVIDERS = new Set([
 ]);
 export const VALID_MODES = new Set(["hooks+mcp", "prompt+mcp", "mcp"]);
 export const VALID_SCOPES = new Set(["global", "local"]);
+export const VALID_OVERSEER_STRATEGIES = new Set(["all", "rotate"]);
 
 export function defaultConfig() {
   return {
@@ -55,6 +56,8 @@ export function defaultConfig() {
       api_key_env: null,
       timeout_ms: 180_000
     },
+    overseers: [],
+    overseer_strategy: "all",
     verifier: {
       provider: "claude",
       model: null,
@@ -95,6 +98,8 @@ function deepMergeConfig(base, over) {
     ...structuredClone(base),
     ...over,
     reviewer: { ...base.reviewer, ...(over.reviewer || {}) },
+    overseers: Array.isArray(over.overseers) ? structuredClone(over.overseers) : structuredClone(base.overseers || []),
+    overseer_strategy: over.overseer_strategy || base.overseer_strategy || "all",
     verifier: { ...base.verifier, ...(over.verifier || {}) },
     hooks: { ...base.hooks, ...(over.hooks || {}) },
     policy: { ...base.policy, ...(over.policy || {}) },
@@ -133,6 +138,20 @@ function applyEnvOverrides(cfg, env = process.env) {
   if (env.TRUEGROUND_VERIFIER_EFFORT) out.verifier.reasoning_effort = String(env.TRUEGROUND_VERIFIER_EFFORT).trim();
   const verEnabled = parseBoolEnv(env.TRUEGROUND_VERIFIER_ENABLED);
   if (verEnabled !== undefined) out.verifier.enabled = verEnabled;
+
+  if (env.TRUEGROUND_OVERSEER_STRATEGY) out.overseer_strategy = String(env.TRUEGROUND_OVERSEER_STRATEGY).trim();
+  if (env.TRUEGROUND_OVERSEERS) {
+    out.overseers = String(env.TRUEGROUND_OVERSEERS)
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((s) => {
+        const idx = s.indexOf(":");
+        return idx > 0
+          ? { provider: s.slice(0, idx).trim().toLowerCase(), model: s.slice(idx + 1).trim() || null, reasoning_effort: null }
+          : { provider: s.toLowerCase(), model: null, reasoning_effort: null };
+      });
+  }
 
   if (env.TRUEGROUND_EVIDENCE_DIR) out.evidence_dir = path.resolve(env.TRUEGROUND_EVIDENCE_DIR);
   return out;
@@ -202,6 +221,26 @@ export function validateConfig(cfg) {
       `Unsupported verifier.provider "${verProv}". Supported: ${Array.from(VALID_VERIFIER_PROVIDERS).join(", ")}.`,
       2
     );
+  }
+  const strat = cfg?.overseer_strategy || "all";
+  if (!VALID_OVERSEER_STRATEGIES.has(strat)) {
+    throw new TruegroundError(
+      "INVALID_CONFIG",
+      `Unsupported overseer_strategy "${strat}". Supported: ${Array.from(VALID_OVERSEER_STRATEGIES).join(", ")}.`,
+      2
+    );
+  }
+  if (Array.isArray(cfg?.overseers)) {
+    for (const ov of cfg.overseers) {
+      const p = typeof ov === "string" ? ov.split(":")[0].trim().toLowerCase() : ov?.provider;
+      if (!p || !VALID_PROVIDERS.has(p)) {
+        throw new TruegroundError(
+          "INVALID_CONFIG",
+          `Unsupported overseer provider "${p || ""}". Supported: ${Array.from(VALID_PROVIDERS).join(", ")}.`,
+          2
+        );
+      }
+    }
   }
   return cfg;
 }

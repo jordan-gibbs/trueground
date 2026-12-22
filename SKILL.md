@@ -24,7 +24,7 @@ Skip `trueground_review` for trivial edits, typo fixes, formatting, or simple fi
    - `exploring`: early brainstorming (non-factual preference flags are deferred; factual errors still surface).
    - `deciding`: choosing an architecture, dependency, or plan.
    - `committing`: about to ship, merge, publish, or claim completion (triggers Pass 3 independent verification).
-4. Optional per-review model selection: call `trueground_status` (or `trueground models --json`) to inspect usable models on this machine. When owner policy allows overrides, pass `reviewer_provider`, `reviewer_model`, `reviewer_effort`, `verifier_provider`, or `verifier_model` (supports `codex`, `claude`, `gemini`, `opencode`, `copilot`, `cursor-agent`, `amp`, `cline`, `pi`, and `openai-compatible`).
+4. Optional per-review model selection: call `trueground_status` (or `trueground models --json`) to inspect usable models on this machine. When owner policy allows overrides, pass `reviewer_provider`, `reviewer_model`, `reviewer_effort`, `overseers` (e.g. `["codex:gpt-6.3-astra", "gemini:auto"]`), `overseer_strategy` (`"all"` or `"rotate"`), `verifier_provider`, or `verifier_model` (supports `codex`, `claude`, `gemini`, `opencode`, `copilot`, `cursor-agent`, `amp`, `cline`, `pi`, and `openai-compatible`). Prefer overseers from a different vendor than your own model to avoid shared blind spots.
 
 ## Epistemic Tools
 

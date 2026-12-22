@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { getQuickProviderModels } from "./catalog.mjs";
+import { getQuickProviderModels, inferVendor, parseOverseerList } from "./catalog.mjs";
 import { VALID_MODES, VALID_SCOPES, loadConfig, saveConfig } from "./config.mjs";
 import { detectProviders } from "./runtime.mjs";
 import {
@@ -210,6 +210,42 @@ function buildCodexTomlBlock(mcpSpec) {
   ].join("\n");
 }
 
+export function recommendCrossVendorPanel(providers, primaryHost = "claude", models = null) {
+  const hostVendor = inferVendor(primaryHost);
+  const firstParty = [
+    { provider: "codex", model: "gpt-6.3-astra", reasoning_effort: "medium" },
+    { provider: "claude", model: "opus", reasoning_effort: "high" },
+    { provider: "gemini", model: "auto", reasoning_effort: null }
+  ];
+  const wrappers = [
+    { provider: "opencode", model: null, reasoning_effort: null },
+    { provider: "copilot", model: "claude-sonnet-5-6", reasoning_effort: null },
+    { provider: "cursor-agent", model: null, reasoning_effort: null },
+    { provider: "amp", model: "deep", reasoning_effort: null },
+    { provider: "cline", model: "claude-sonnet-5-6", reasoning_effort: "medium" },
+    { provider: "pi", model: null, reasoning_effort: "medium" },
+    { provider: "openai-compatible", model: "gpt-6.2-sol", reasoning_effort: null }
+  ];
+  const seenVendors = new Set();
+  const opposite = [];
+  const tryAdd = (cand) => {
+    if (!providers?.[cand.provider]?.available) return;
+    if (models?.[cand.provider]?.authenticated === false) return;
+    const v = inferVendor(cand.provider, cand.model);
+    if (v === hostVendor || seenVendors.has(v)) return;
+    seenVendors.add(v);
+    opposite.push({ ...cand, vendor: v });
+  };
+  for (const cand of firstParty) tryAdd(cand);
+  if (opposite.length < 2) {
+    for (const cand of wrappers) {
+      tryAdd(cand);
+      if (opposite.length >= 2) break;
+    }
+  }
+  return opposite;
+}
+
 export function recommendModels(providers, primaryHost = "claude") {
   const has = (p) => Boolean(providers?.[p]?.available);
   if (primaryHost === "codex") {
@@ -397,6 +433,12 @@ export function detectEnvironment({ cwd = process.cwd(), homeDir = os.homedir(),
     : " --no-verifier";
 
   const models = getQuickProviderModels(providers, { stateDir: localStateDir || globalDir, homeDir });
+  const crossPanel = recommendCrossVendorPanel(providers, primaryHost, models);
+  const panelSpecs = crossPanel.map((p) => `${p.provider}${p.model ? `:${p.model}` : ""}`);
+  const panelCommand =
+    crossPanel.length >= 2
+      ? `trueground setup --non-interactive --scope global --mode ${recommendedMode} --host ${primaryHost} --overseers ${panelSpecs.join(",")} --strategy all${verFlag}`
+      : null;
 
   return {
     node: process.version,
@@ -417,8 +459,10 @@ export function detectEnvironment({ cwd = process.cwd(), homeDir = os.homedir(),
       hosts: detectedHosts.length > 0 ? [primaryHost] : ["claude"],
       reviewer: recommendedModels.reviewer,
       verifier: recommendedModels.verifier,
+      panel: crossPanel,
       note: recommendedModels.note,
-      command: `trueground setup --non-interactive --scope global --mode ${recommendedMode} --host ${primaryHost} --reviewer ${recommendedModels.reviewer.provider}${revModelFlag}${revEffortFlag}${verFlag}`
+      command: `trueground setup --non-interactive --scope global --mode ${recommendedMode} --host ${primaryHost} --reviewer ${recommendedModels.reviewer.provider}${revModelFlag}${revEffortFlag}${verFlag}`,
+      ...(panelCommand ? { panel_command: panelCommand } : {})
     }
   };
 }
@@ -763,6 +807,8 @@ export function setupTrueground({
   homeDir = os.homedir(),
   stateDir = null,
   reviewer = {},
+  overseers = null,
+  overseerStrategy = null,
   verifier = {},
   evidenceDir = null,
   allowAgentModelOverride = true,
@@ -795,6 +841,8 @@ export function setupTrueground({
       ...(reviewer.base_url !== undefined ? { base_url: reviewer.base_url } : {}),
       ...(reviewer.api_key_env !== undefined ? { api_key_env: reviewer.api_key_env } : {})
     },
+    ...(overseers !== null ? { overseers: parseOverseerList(overseers) } : {}),
+    ...(overseerStrategy ? { overseer_strategy: overseerStrategy } : {}),
     verifier: {
       ...cur.verifier,
       ...(verifier.provider ? { provider: verifier.provider } : {}),

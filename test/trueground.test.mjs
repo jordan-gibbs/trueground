@@ -9,6 +9,7 @@ import {
   SUPPORTED_HOSTS,
   detectEnvironment,
   installHost,
+  recommendCrossVendorPanel,
   recommendModels,
   resolveInvocationSpec,
   setupTrueground,
@@ -18,10 +19,12 @@ import {
 import {
   CATALOG_DATE,
   hydrateModelCatalog,
+  inferVendor,
   parseCodexModelsCache,
   parseCursorModelsOutput,
   parseGeminiListModelsOutput,
   parseOpencodeModelsOutput,
+  parseOverseerList,
   parsePiListModelsOutput
 } from "../src/catalog.mjs";
 import { getConfigPath, loadConfig, resetConfig, saveConfig, setConfigKey } from "../src/config.mjs";
@@ -816,6 +819,191 @@ test("10. Expanded Dec 2026 hosts (copilot global, amp, cline, pi) + ephemeral n
     assert.equal(clineAfter.mcpServers.trueground, undefined);
     assert.equal(fs.existsSync(path.join(fakeHome, ".pi", "agent", "AGENTS.md")), false);
     assert.equal(fs.existsSync(path.join(fakeRepo, ".clinerules", "trueground.md")), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("11. Multi-vendor overseer panels: opposite-vendor detection, split adjudication, rotation, MCP & CLI", () => {
+  const tmp = makeTmpDir();
+  const fakeHome = path.join(tmp, "home");
+  const fakeRepo = path.join(tmp, "repo");
+  const stateDir = path.join(tmp, ".trueground");
+  fs.mkdirSync(path.join(fakeRepo, ".git"), { recursive: true });
+  try {
+    // Vendor inference + spec parsing
+    assert.equal(inferVendor("codex", "gpt-6.3-astra"), "openai");
+    assert.equal(inferVendor("claude", "opus"), "anthropic");
+    assert.equal(inferVendor("gemini", "auto"), "google");
+    assert.equal(inferVendor("opencode", "google/gemini-4-carbon"), "google");
+    assert.equal(inferVendor("opencode", "anthropic/claude-opus-5-6"), "anthropic");
+
+    const parsed = parseOverseerList(["codex:gpt-6.3-astra@medium,gemini:auto", "opencode:anthropic/claude-opus-5-6"]);
+    assert.equal(parsed.length, 3);
+    assert.deepEqual(parsed[0], { provider: "codex", model: "gpt-6.3-astra", reasoning_effort: "medium", base_url: null, api_key_env: null });
+    assert.deepEqual(parsed[1], { provider: "gemini", model: "auto", reasoning_effort: null, base_url: null, api_key_env: null });
+    assert.deepEqual(parsed[2], { provider: "opencode", model: "anthropic/claude-opus-5-6", reasoning_effort: null, base_url: null, api_key_env: null });
+
+    // Opposite-vendor panel excludes host vendor, skips unauthenticated CLIs, and prefers first-party vendors
+    const panelForClaude = recommendCrossVendorPanel(
+      { claude: { available: true }, codex: { available: true }, gemini: { available: true }, opencode: { available: true }, pi: { available: true } },
+      "claude",
+      { pi: { authenticated: false } }
+    );
+    assert.deepEqual(panelForClaude.map((p) => p.vendor), ["openai", "google"]);
+
+    const panelFallbackWrapper = recommendCrossVendorPanel(
+      { claude: { available: true }, codex: { available: true }, opencode: { available: true }, pi: { available: true } },
+      "claude",
+      { pi: { authenticated: false }, opencode: { authenticated: true } }
+    );
+    assert.deepEqual(panelFallbackWrapper.map((p) => p.provider), ["codex", "opencode"]);
+
+    const panelForCodex = recommendCrossVendorPanel(
+      { claude: { available: true }, codex: { available: true }, gemini: { available: true } },
+      "codex"
+    );
+    assert.deepEqual(panelForCodex.map((p) => p.vendor), ["anthropic", "google"]);
+
+    // Strategy "all": codex says clear, gemini catches verified factual error -> split escalates to Pass 3!
+    let verifierSawPanel = false;
+    const splitRes = runReview({
+      stateDir,
+      projectId: "panel-all",
+      goal: "Verify pricing math",
+      proposal: "Cartesia managed agent costs $0.06/min ($6,000/mo at 100k min).",
+      phase: "deciding",
+      overseers: ["codex:gpt-6.3-astra", "gemini:auto"],
+      overseerStrategy: "all",
+      verifierProvider: "claude",
+      verifierModel: "opus",
+      fakeHandler: (step, ctx) => {
+        if (step === "blind") {
+          return { recommendation: "check live pricing", alternative: "managed", would_change_if: "price dropped", key_assumptions: [], questions_to_test: [] };
+        }
+        if (step === "investigate") {
+          if (ctx.provider === "codex") {
+            return baseInvestigate({ verdict: "clear", summary: "Numbers look plausible." });
+          }
+          return baseInvestigate({
+            verdict: "challenge",
+            summary: "Cartesia rate dropped from $0.06 to $0.03/min.",
+            objection: {
+              category: "factual_error",
+              impact: "material",
+              is_factual_error: true,
+              scope: "global",
+              threatened_purpose: "",
+              claim: "Pricing is $0.03/min, not $0.06/min.",
+              anchor: "src/pricing.mjs:42",
+              best_defense: "Older cached doc",
+              reason: "Live pricing page lists $0.03/min.",
+              next_check: "Update src/pricing.mjs:42.",
+              evidence: [{ locator: "https://cartesia.ai/pricing", quote: "$0.03 per minute", origin: "public_primary", source_family: "web:cartesia.ai", scope: "global" }]
+            }
+          });
+        }
+        if (step === "verify") {
+          verifierSawPanel = String(ctx.prompt || "").includes("MULTI-VENDOR PANEL INPUT:") && String(ctx.prompt || "").includes("panel_reports");
+          return baseVerify({ relation: "supports_objection", reason: "Verified live pricing matches Gemini finding." });
+        }
+        return {};
+      }
+    });
+    assert.equal(splitRes.route, "nudge_issued");
+    assert.equal(splitRes.verifier_ran, true);
+    assert.equal(verifierSawPanel, true);
+    assert.equal(splitRes.calls, 4); // blind + codex + gemini + verifier
+    assert.equal(splitRes.panel.agreement, "split");
+    assert.deepEqual(splitRes.panel.vendors, ["openai", "google"]);
+    assert.equal(splitRes.panel.lead_selected, "gemini:auto");
+    assert.equal(splitRes.reviewer, "codex:gpt-6.3-astra + gemini:auto");
+
+    // Strategy "rotate": cycles vendors across revisions (rev 1 -> codex, rev 2 -> gemini)
+    const seenProviders = [];
+    const rotHandler = (step, ctx) => {
+      if (step === "investigate") {
+        seenProviders.push(ctx.provider);
+        return baseInvestigate();
+      }
+      if (step === "verify") return baseVerify();
+      return { recommendation: "ok", alternative: "alt", would_change_if: "x", key_assumptions: [], questions_to_test: [] };
+    };
+    const rot1 = runReview({
+      stateDir,
+      projectId: "panel-rot",
+      goal: "Check step 1",
+      proposal: "Step 1 complete.",
+      phase: "deciding",
+      overseers: ["codex:gpt-6.3-astra", "gemini:auto"],
+      overseerStrategy: "rotate",
+      skipBlind: true,
+      skipVerifier: true,
+      fakeHandler: rotHandler
+    });
+    const rot2 = runReview({
+      stateDir,
+      projectId: "panel-rot",
+      goal: "Check step 2",
+      proposal: "Step 2 complete.",
+      phase: "deciding",
+      overseers: ["codex:gpt-6.3-astra", "gemini:auto"],
+      overseerStrategy: "rotate",
+      skipBlind: true,
+      skipVerifier: true,
+      fakeHandler: rotHandler
+    });
+    assert.deepEqual(seenProviders, ["codex", "gemini"]);
+    assert.equal(rot1.panel.agreement, "rotated_single");
+    assert.equal(rot2.panel.agreement, "rotated_single");
+
+    // MCP trueground_review honors overseers + overseer_strategy when policy permits
+    const mcpPanelRes = handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 11,
+        method: "tools/call",
+        params: {
+          name: "trueground_review",
+          arguments: {
+            project_id: "panel-mcp",
+            goal: "Verify API design",
+            proposal: "Ship REST v2.",
+            overseers: ["codex:gpt-6.3-astra", "gemini:auto"],
+            overseer_strategy: "all"
+          }
+        }
+      },
+      {
+        stateDir,
+        fakeHandler: (step) => (step === "investigate" ? baseInvestigate() : step === "verify" ? baseVerify() : { recommendation: "ok", alternative: "alt", would_change_if: "x", key_assumptions: [], questions_to_test: [] })
+      }
+    );
+    const parsedMcp = JSON.parse(mcpPanelRes.result.content[0].text);
+    assert.equal(parsedMcp.panel.agreement, "unanimous_clear");
+    assert.deepEqual(parsedMcp.panel.vendors, ["openai", "google"]);
+
+    // CLI setup with --overseers and --strategy writes panel config cleanly
+    const setupRes = spawnSync(
+      process.execPath,
+      [
+        CLI_PATH, "setup", "--non-interactive",
+        "--scope", "local", "--mode", "mcp", "--host", "claude",
+        "--workspace", fakeRepo,
+        "--overseers", "codex:gpt-6.3-astra@medium,gemini:auto",
+        "--strategy", "rotate",
+        "--verifier", "claude",
+        "--json"
+      ],
+      { encoding: "utf8", env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome } }
+    );
+    assert.equal(setupRes.status, 0, setupRes.stderr);
+    const parsedSetup = JSON.parse(setupRes.stdout);
+    assert.equal(path.resolve(parsedSetup.state_dir), path.resolve(path.join(fakeRepo, ".trueground")));
+    assert.equal(parsedSetup.config.overseer_strategy, "rotate");
+    assert.equal(parsedSetup.config.overseers.length, 2);
+    assert.equal(parsedSetup.config.overseers[0].provider, "codex");
+    assert.equal(parsedSetup.config.overseers[1].provider, "gemini");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

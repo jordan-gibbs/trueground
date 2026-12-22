@@ -1428,10 +1428,10 @@ export function createRuntime({
       reviewerModel: reviewerModel || "fake",
       verifierId: verOff ? null : (verifierProvider === "fake" ? "fake" : verifierProvider),
       verifierModel: verOff ? null : (verifierModel || "fake"),
-      runBlind: (ctx) => ({ provider: reviewerProvider, model: reviewerModel || "fake", data: handler("blind", ctx), trace: { commands_run: [], web_searches: [] }, elapsed_ms: 1 }),
-      runInvestigate: (ctx) => ({ provider: reviewerProvider, model: reviewerModel || "fake", data: handler("investigate", ctx), trace: { commands_run: ["read workspace"], web_searches: [] }, elapsed_ms: 1 }),
-      runVerify: (ctx) => ({ provider: verifierProvider, model: verifierModel || "fake", data: handler("verify", ctx), elapsed_ms: 1 }),
-      runWatchLive: (ctx) => ({ provider: reviewerProvider, model: reviewerModel || "fake", data: handler("watch_live", ctx), trace: { commands_run: [], web_searches: [] }, elapsed_ms: 1 })
+      runBlind: (ctx) => ({ provider: reviewerProvider, model: reviewerModel || "fake", data: handler("blind", { ...ctx, provider: reviewerProvider, model: reviewerModel }), trace: { commands_run: [], web_searches: [] }, elapsed_ms: 1 }),
+      runInvestigate: (ctx) => ({ provider: reviewerProvider, model: reviewerModel || "fake", data: handler("investigate", { ...ctx, provider: reviewerProvider, model: reviewerModel }), trace: { commands_run: ["read workspace"], web_searches: [] }, elapsed_ms: 1 }),
+      runVerify: (ctx) => ({ provider: verifierProvider, model: verifierModel || "fake", data: handler("verify", { ...ctx, provider: verifierProvider, model: verifierModel }), elapsed_ms: 1 }),
+      runWatchLive: (ctx) => ({ provider: reviewerProvider, model: reviewerModel || "fake", data: handler("watch_live", { ...ctx, provider: reviewerProvider, model: reviewerModel }), trace: { commands_run: [], web_searches: [] }, elapsed_ms: 1 })
     };
   }
 

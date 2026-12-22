@@ -7,10 +7,11 @@ import { fileURLToPath } from "node:url";
 import {
   SUPPORTED_HOSTS,
   detectEnvironment,
+  recommendCrossVendorPanel,
   setupTrueground,
   uninstallTrueground
 } from "../src/adapters.mjs";
-import { hydrateModelCatalog } from "../src/catalog.mjs";
+import { hydrateModelCatalog, parseOverseerList } from "../src/catalog.mjs";
 import {
   getConfigPath,
   loadConfig,
@@ -46,10 +47,10 @@ import { startUiServer } from "../ui/server.mjs";
 const BOOL_FLAGS = new Set([
   "json", "web", "no-web", "live", "skip-blind", "skip-verifier", "no-verifier",
   "require-clear", "no-toast", "non-interactive", "clean-legacy", "smoke",
-  "no-agent-model-override", "refresh", "all", "help", "h"
+  "no-agent-model-override", "refresh", "all", "panel", "help", "h"
 ]);
 const REPEAT_FLAGS = new Set([
-  "constraint", "premise", "alternative", "match", "scope-match", "exclude", "query", "exempt", "host"
+  "constraint", "premise", "alternative", "match", "scope-match", "exclude", "query", "exempt", "host", "overseer", "overseers"
 ]);
 
 function parseCliArgs(argv) {
@@ -126,13 +127,13 @@ function printHelp() {
     "Onboarding & Configuration:",
     "  detect      Detect installed agent CLIs, hosts, usable models, and recommended setup (--json)",
     "  models      Hydrate and list usable December 2026 models per CLI/API provider (--refresh --all --provider <name> --json)",
-    "  setup       Interactive or --non-interactive setup (global or local; hooks+mcp, prompt+mcp, or mcp)",
+    "  setup       Interactive or --non-interactive setup (global or local; supports --panel, --overseers, --strategy)",
     "  config      Inspect or edit settings: config show | get <key> | set <key> <value> | reset",
     "  doctor      Verify Node, config, providers, and wired hosts (--smoke runs a quick self-check)",
     "  uninstall   Remove Trueground hooks, MCP entries, and prompt blocks (--scope global|local)",
     "",
     "Oversight & Epistemic Memory:",
-    "  review      Run blind Pass 1 -> read-only Pass 2 -> independent Pass 3 verifier",
+    "  review      Run blind Pass 1 -> read-only Pass 2 (single or multi-vendor --overseers) -> Pass 3 verifier",
     "  status      Show active intent, open alerts, failed checks, decisions, axioms, hypotheses",
     "  intent      Owner-only: establish, add_purpose, pivot, temp_exception, end_exception, revoke_purpose",
     "  ontology    View, add, or retire verified axioms and view obsolete premises",
@@ -153,6 +154,9 @@ function formatReviewHuman(r) {
     `Trueground Review [rev ${r.revision}] | ${r.reviewer}${r.verifier ? ` + ${r.verifier}` : ""} | ${r.elapsed_ms}ms (${r.calls} calls)`,
     `Route: ${r.route} | Verdict: ${r.verdict}`
   ];
+  if (r.panel) {
+    lines.push(`Panel (${r.panel.strategy}, ${r.panel.agreement}, vendors=${r.panel.vendors.join("+")}): ${r.panel.overseers.map((o) => `${o.id}=${o.verdict}`).join(" | ")}`);
+  }
   if (r.blind_opinion) {
     lines.push(`Blind opinion: ${r.blind_opinion.recommendation}`);
     lines.push(`Strongest alternative: ${r.blind_opinion.alternative}`);
@@ -297,6 +301,9 @@ async function main() {
       }
       console.log(`Recommendation: ${env.recommended.note}`);
       console.log(`Suggested setup: ${env.recommended.command}`);
+      if (env.recommended.panel_command) {
+        console.log(`Multi-vendor panel: ${env.recommended.panel_command}`);
+      }
       console.log("Tip: run 'trueground models --refresh' to live-hydrate all usable CLI and API models.");
     }
     return;
@@ -341,7 +348,7 @@ async function main() {
   if (command === "setup" || command === "install") {
     const env = detectEnvironment({ cwd: flags.workspace || process.cwd() });
     const hasExplicitFlags = Boolean(
-      flags["non-interactive"] || flags.scope || flags.mode || flags.host || flags.reviewer || flags.model || flags.verifier || flags["no-verifier"]
+      flags["non-interactive"] || flags.scope || flags.mode || flags.host || flags.reviewer || flags.model || flags.verifier || flags["no-verifier"] || flags.panel || flags.overseer || flags.overseers
     );
     let out;
     if (!hasExplicitFlags && process.stdin.isTTY && !flags.json) {
@@ -350,13 +357,21 @@ async function main() {
       const scope = flags.scope || env.recommended.scope;
       const hosts = parseHostsFlag(flags.host, env.recommended.hosts);
       const mode = flags.mode || (hosts.includes("claude") ? "hooks+mcp" : "prompt+mcp");
-      const revProv = flags.reviewer || env.recommended.reviewer.provider;
+      const rawOverseerFlags = [...(flags.overseer || []), ...(flags.overseers || [])];
+      const explicitOverseers = rawOverseerFlags.length > 0
+        ? parseOverseerList(rawOverseerFlags)
+        : (flags.panel ? recommendCrossVendorPanel(env.providers, hosts[0] || "claude", env.models) : null);
+      const revProv = flags.reviewer || explicitOverseers?.[0]?.provider || env.recommended.reviewer.provider;
       const revModel = flags.model !== undefined
         ? (flags.model === "default" ? null : flags.model)
-        : (flags.reviewer && flags.reviewer !== env.recommended.reviewer.provider ? null : env.recommended.reviewer.model);
+        : (explicitOverseers?.[0]?.model !== undefined
+            ? explicitOverseers[0].model
+            : (flags.reviewer && flags.reviewer !== env.recommended.reviewer.provider ? null : env.recommended.reviewer.model));
       const revEffort = flags.effort !== undefined
         ? (flags.effort === "none" ? null : flags.effort)
-        : (flags.reviewer && flags.reviewer !== env.recommended.reviewer.provider ? null : env.recommended.reviewer.reasoning_effort);
+        : (explicitOverseers?.[0]?.reasoning_effort !== undefined
+            ? explicitOverseers[0].reasoning_effort
+            : (flags.reviewer && flags.reviewer !== env.recommended.reviewer.provider ? null : env.recommended.reviewer.reasoning_effort));
       const verDisabled = Boolean(flags["no-verifier"] || flags.verifier === "none");
       const verProv = verDisabled ? "none" : (flags.verifier || env.recommended.verifier.provider);
       const verModel = flags["verifier-model"] !== undefined
@@ -378,6 +393,8 @@ async function main() {
           ...(flags["base-url"] ? { base_url: flags["base-url"] } : {}),
           ...(flags["api-key-env"] ? { api_key_env: flags["api-key-env"] } : {})
         },
+        overseers: explicitOverseers !== null ? explicitOverseers : (flags.reviewer ? [] : null),
+        overseerStrategy: flags.strategy || null,
         verifier: {
           provider: verProv,
           model: verModel,
@@ -395,6 +412,9 @@ async function main() {
       console.log(`Trueground configured (${out.scope}, mode=${out.mode})`);
       console.log(`Config: ${out.config_path}`);
       console.log(`Reviewer: ${out.config.reviewer.provider}${out.config.reviewer.model ? `:${out.config.reviewer.model}` : ""} (web=${out.config.reviewer.web})`);
+      if (Array.isArray(out.config.overseers) && out.config.overseers.length > 0) {
+        console.log(`Overseer panel (${out.config.overseer_strategy}): ${out.config.overseers.map((o) => `${o.provider}${o.model ? `:${o.model}` : ""}`).join(", ")}`);
+      }
       console.log(`Verifier: ${out.config.verifier.enabled ? `${out.config.verifier.provider}${out.config.verifier.model ? `:${out.config.verifier.model}` : ""}` : "disabled"}`);
       for (const h of out.hosts) {
         console.log(`Host ${h.host} (${h.mode}): ${h.changes.map((c) => `${c.kind} -> ${c.file}`).join(", ")}`);
@@ -516,6 +536,9 @@ async function main() {
     const providers = detectProviders();
     const projects = listProjects(stateDir);
     const revReady = Boolean(providers[cfg.reviewer.provider]?.available);
+    const panelReady = !Array.isArray(cfg.overseers) || cfg.overseers.length === 0
+      ? true
+      : cfg.overseers.every((o) => Boolean(providers[o.provider]?.available));
     const verReady = !cfg.verifier.enabled || cfg.verifier.provider === "none" || Boolean(providers[cfg.verifier.provider]?.available);
     let smoke = null;
     if (flags.smoke) {
@@ -536,11 +559,12 @@ async function main() {
       }
     }
     output = {
-      ok: revReady && verReady && (!smoke || smoke.ok),
+      ok: revReady && panelReady && verReady && (!smoke || smoke.ok),
       node: process.version,
       platform: process.platform,
       state_dir: stateDir,
       reviewer_ready: revReady,
+      overseers_ready: panelReady,
       verifier_ready: verReady,
       config: cfg,
       projects_count: projects.length,
@@ -551,6 +575,9 @@ async function main() {
       `Trueground doctor | Node ${process.version} | ok=${output.ok}`,
       `State: ${stateDir} (${projects.length} project(s))`,
       `Reviewer: ${cfg.reviewer.provider}${cfg.reviewer.model ? `:${cfg.reviewer.model}` : ""} (${revReady ? "ready" : "missing"})`,
+      ...(Array.isArray(cfg.overseers) && cfg.overseers.length > 0
+        ? [`Overseer panel (${cfg.overseer_strategy || "all"}): ${cfg.overseers.map((o) => `${o.provider}${o.model ? `:${o.model}` : ""} (${providers[o.provider]?.available ? "ready" : "missing"})`).join(", ")}`]
+        : []),
       `Verifier: ${cfg.verifier.enabled && cfg.verifier.provider !== "none" ? `${cfg.verifier.provider}${cfg.verifier.model ? `:${cfg.verifier.model}` : ""} (${verReady ? "ready" : "missing"})` : "disabled"}`,
       `Providers: ${Object.entries(providers).map(([k, v]) => `${k}=${v.available ? (v.version || "ok") : "missing"}`).join(" | ")}`
     ].concat(smoke ? [`Smoke check: ${smoke.ok ? "passed" : "failed"} (${smoke.route})`] : []).join("\n");
@@ -571,6 +598,10 @@ async function main() {
       reviewerProvider: flags.reviewer || null,
       reviewerModel: flags.model !== undefined ? flags.model : null,
       reviewerEffort: flags.effort !== undefined ? flags.effort : null,
+      overseers: [...(flags.overseer || []), ...(flags.overseers || [])].length > 0
+        ? [...(flags.overseer || []), ...(flags.overseers || [])]
+        : null,
+      overseerStrategy: flags.strategy || null,
       verifierProvider: flags.verifier || null,
       verifierModel: flags["verifier-model"] !== undefined ? flags["verifier-model"] : null,
       verifierEffort: flags["verifier-effort"] !== undefined ? flags["verifier-effort"] : null,

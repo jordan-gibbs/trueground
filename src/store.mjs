@@ -209,17 +209,30 @@ export function deriveProjectIdFromCwd(cwd) {
 export function findWorkspaceRoot(cwd) {
   const start = path.resolve(cwd || process.cwd());
   const home = path.resolve(os.homedir()).toLowerCase();
+  const tmpRoot = path.resolve(os.tmpdir()).toLowerCase();
   let cur = start;
   let outermostGit = null;
   for (let depth = 0; depth < 8; depth += 1) {
-    if (cur.toLowerCase() !== home && fs.existsSync(path.join(cur, ".trueground", "config.json"))) {
-      return { root: cur, localStateDir: path.join(cur, ".trueground") };
+    const curLower = cur.toLowerCase();
+    if (curLower === tmpRoot) break;
+    const cfgPath = path.join(cur, ".trueground", "config.json");
+    if (curLower !== home && fs.existsSync(cfgPath)) {
+      let isGlobalCfg = false;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf8").replace(/^\uFEFF/, ""));
+        if (parsed?.setup?.scope === "global") isGlobalCfg = true;
+      } catch {
+        // Treat unreadable config as local candidate.
+      }
+      if (!isGlobalCfg) {
+        return { root: cur, localStateDir: path.join(cur, ".trueground") };
+      }
     }
-    if (cur.toLowerCase() !== home && fs.existsSync(path.join(cur, ".git"))) {
+    if (curLower !== home && fs.existsSync(path.join(cur, ".git"))) {
       outermostGit = cur;
     }
     const parent = path.dirname(cur);
-    if (parent === cur || cur.toLowerCase() === home) break;
+    if (parent === cur || curLower === home) break;
     cur = parent;
   }
   return { root: outermostGit || start, localStateDir: null };

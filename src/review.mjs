@@ -1,4 +1,5 @@
-import { loadConfig } from "./config.mjs";
+import { inferVendor, parseOverseerList } from "./catalog.mjs";
+import { VALID_OVERSEER_STRATEGIES, loadConfig } from "./config.mjs";
 import { evaluateIntentRelevance, recordOwnerIntentEvent } from "./intent.mjs";
 import {
   buildBlindContext,
@@ -114,6 +115,7 @@ function buildVerifierPrompt({
   proposal,
   workItem,
   investigation,
+  panelReports = null,
   ontologyContext,
   auditingClear,
   proposedPassedChecks
@@ -123,6 +125,9 @@ function buildVerifierPrompt({
       ? "You are Trueground Pass 3 (independent read-only second-reader verifier auditing a proposed CLEAR or RETRACTION verdict)."
       : "You are Trueground Pass 3 (independent read-only second-reader verifier auditing a reviewer's MATERIAL OBJECTION).",
     "Use your read-only tools to directly inspect the cited files/lines/results in the workspace. Never take the reviewer or builder at face value.",
+    Array.isArray(panelReports) && panelReports.length > 1
+      ? "MULTI-VENDOR PANEL INPUT: Multiple independent overseers from different vendors inspected this turn. Audit any disagreement between overseers directly against workspace and primary-source evidence."
+      : "",
     auditingClear
       ? "Check whether the reviewer missed a concrete material defect or rubber-stamped a failed check without real passing evidence. Set relation='supports_builder' when the clear/retraction verdict holds with no missed material defect (do NOT use 'contradicts_objection' for a valid clear!). Set missed_material_issue=true ONLY if you directly verify a material issue."
       : "Challenge the reviewer's objection! Confirm relation='supports_objection' ONLY if the direct workspace/primary evidence genuinely proves the objection at the stated scope and no counterevidence defeats it. If the reviewer misread the code or counterevidence refutes the objection, return relation='contradicts_objection' so Trueground retracts its own mistake.",
@@ -139,6 +144,7 @@ function buildVerifierPrompt({
         proposal,
         work_item: workItem || null,
         reviewer_output: investigation,
+        ...(Array.isArray(panelReports) && panelReports.length > 1 ? { panel_reports: panelReports } : {}),
         proposed_passed_checks: proposedPassedChecks,
         project_state: ontologyContext
       },
@@ -148,6 +154,33 @@ function buildVerifierPrompt({
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+function rankInvestigationResult(entry) {
+  const inv = entry?.res?.data || {};
+  const obj = inv.objection || {};
+  if (inv.verdict === "challenge" && obj.impact === "material" && obj.is_factual_error) return 500 + (obj.evidence?.length || 0);
+  if (inv.verdict === "challenge" && obj.impact === "material") return 400 + (obj.evidence?.length || 0);
+  if (inv.verdict === "challenge") return 250 + (obj.evidence?.length || 0);
+  if (inv.verdict === "retract_prior") return 200;
+  if (inv.verdict === "clear") return 100;
+  return 0;
+}
+
+function mergePanelOntologyUpdates(entries) {
+  const keys = [
+    "new_axioms", "retire_axioms", "new_hypotheses", "update_hypotheses",
+    "check_updates", "reconsider_decisions", "intent_updates", "new_decisions", "research_notes"
+  ];
+  const merged = Object.fromEntries(keys.map((k) => [k, []]));
+  for (const entry of entries) {
+    const u = entry?.res?.data?.ontology_updates;
+    if (!u || typeof u !== "object") continue;
+    for (const k of keys) {
+      if (Array.isArray(u[k])) merged[k].push(...u[k]);
+    }
+  }
+  return merged;
 }
 
 export function runReview({
@@ -167,6 +200,8 @@ export function runReview({
   reviewerProvider = null,
   reviewerModel = null,
   reviewerEffort = null,
+  overseers = null,
+  overseerStrategy = null,
   verifierProvider = null,
   verifierModel = null,
   verifierEffort = null,
@@ -199,20 +234,43 @@ export function runReview({
     return Math.min(capMs, rem);
   };
 
-  const effRevProvider = reviewerProvider || cfg.reviewer?.provider || "codex";
-  const effRevModel = reviewerModel !== null && reviewerModel !== undefined ? reviewerModel : (cfg.reviewer?.model ?? null);
-  const effRevEffort = reviewerEffort !== null && reviewerEffort !== undefined ? reviewerEffort : (cfg.reviewer?.reasoning_effort || "medium");
+  const rawPanel = overseers !== null && overseers !== undefined
+    ? parseOverseerList(overseers)
+    : (!reviewerProvider && reviewerModel === null && Array.isArray(cfg.overseers) && cfg.overseers.length > 0
+        ? parseOverseerList(cfg.overseers)
+        : []);
+  const effStrategy = overseerStrategy || cfg.overseer_strategy || "all";
+  if (!VALID_OVERSEER_STRATEGIES.has(effStrategy)) {
+    throw new TruegroundError("INVALID_INPUT", `Invalid overseer strategy "${effStrategy}". Use "all" or "rotate".`, 2);
+  }
+
+  let activeOverseers;
+  if (rawPanel.length > 0) {
+    activeOverseers = effStrategy === "rotate"
+      ? [rawPanel[existingDoc.revision % rawPanel.length]]
+      : rawPanel;
+  } else {
+    activeOverseers = [{
+      provider: reviewerProvider || cfg.reviewer?.provider || "codex",
+      model: reviewerModel !== null && reviewerModel !== undefined ? reviewerModel : (cfg.reviewer?.model ?? null),
+      reasoning_effort: reviewerEffort !== null && reviewerEffort !== undefined ? reviewerEffort : (cfg.reviewer?.reasoning_effort || "medium"),
+      base_url: cfg.reviewer?.base_url || null,
+      api_key_env: cfg.reviewer?.api_key_env || null
+    }];
+  }
+
+  const lead = activeOverseers[0];
   const verDisabled = skipVerifier || cfg.verifier?.enabled === false;
   const effVerProvider = verDisabled ? "none" : (verifierProvider || cfg.verifier?.provider || "claude");
   const effVerModel = verifierModel !== null && verifierModel !== undefined ? verifierModel : (cfg.verifier?.model ?? null);
   const effVerEffort = verifierEffort !== null && verifierEffort !== undefined ? verifierEffort : (cfg.verifier?.reasoning_effort || null);
 
   const runtime = createRuntime({
-    reviewerProvider: effRevProvider,
-    reviewerModel: effRevModel,
-    reviewerEffort: effRevEffort,
-    reviewerBaseUrl: cfg.reviewer?.base_url || null,
-    reviewerApiKeyEnv: cfg.reviewer?.api_key_env || null,
+    reviewerProvider: lead.provider,
+    reviewerModel: lead.model,
+    reviewerEffort: lead.reasoning_effort || cfg.reviewer?.reasoning_effort || "medium",
+    reviewerBaseUrl: lead.base_url || cfg.reviewer?.base_url || null,
+    reviewerApiKeyEnv: lead.api_key_env || cfg.reviewer?.api_key_env || null,
     verifierProvider: effVerProvider,
     verifierModel: effVerModel,
     verifierEffort: effVerEffort,
@@ -221,6 +279,20 @@ export function runReview({
     verifierEnabled: !verDisabled,
     fakeHandler
   });
+
+  const extraRuntimes = activeOverseers.slice(1).map((spec) => ({
+    spec,
+    rt: createRuntime({
+      reviewerProvider: spec.provider,
+      reviewerModel: spec.model,
+      reviewerEffort: spec.reasoning_effort || cfg.reviewer?.reasoning_effort || "medium",
+      reviewerBaseUrl: spec.base_url || cfg.reviewer?.base_url || null,
+      reviewerApiKeyEnv: spec.api_key_env || cfg.reviewer?.api_key_env || null,
+      verifierProvider: "none",
+      verifierEnabled: false,
+      fakeHandler
+    })
+  }));
 
   const sumUsage = (...parts) => {
     const out = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, provider_cost_usd: 0 };
@@ -240,6 +312,9 @@ export function runReview({
   let blindRes = null;
   let invRes = null;
   let verRes = null;
+  let panelEntries = [];
+  let panelErrors = [];
+  let panelSummary = null;
   let verifierSkipReason = null;
   let inv = {};
   let validVerdict = false;
@@ -256,31 +331,99 @@ export function runReview({
       calls += 1;
     }
 
-    invRes = runtime.runInvestigate({
-      prompt: buildInvestigatePrompt({
-        goal,
-        phase,
-        constraints,
-        proposal,
-        workItem,
-        blindOpinion: blindRes?.data || null,
-        ontologyContext,
-        ownerPrompts,
-        workspace: effectiveWorkspace,
-        web: effectiveWeb,
-        evidenceDir: effectiveEvidenceDir
-      }),
+    const invPrompt = buildInvestigatePrompt({
+      goal,
+      phase,
+      constraints,
+      proposal,
+      workItem,
+      blindOpinion: blindRes?.data || null,
+      ontologyContext,
+      ownerPrompts,
+      workspace: effectiveWorkspace,
+      web: effectiveWeb,
+      evidenceDir: effectiveEvidenceDir
+    });
+
+    const leadInv = runtime.runInvestigate({
+      prompt: invPrompt,
       workspace: effectiveWorkspace,
       web: effectiveWeb,
       addDirs: effectiveEvidenceDir ? [effectiveEvidenceDir] : [],
       timeoutMs: remainingTimeout(revTimeoutMs)
     });
     calls += 1;
+    panelEntries.push({
+      id: `${runtime.reviewerId}:${runtime.reviewerModel}`,
+      provider: runtime.reviewerId,
+      model: runtime.reviewerModel,
+      vendor: inferVendor(runtime.reviewerId, runtime.reviewerModel),
+      res: leadInv
+    });
 
+    for (const { spec, rt } of extraRuntimes) {
+      try {
+        const subInv = rt.runInvestigate({
+          prompt: invPrompt,
+          workspace: effectiveWorkspace,
+          web: effectiveWeb,
+          addDirs: effectiveEvidenceDir ? [effectiveEvidenceDir] : [],
+          timeoutMs: remainingTimeout(revTimeoutMs)
+        });
+        calls += 1;
+        panelEntries.push({
+          id: `${rt.reviewerId}:${rt.reviewerModel}`,
+          provider: rt.reviewerId,
+          model: rt.reviewerModel,
+          vendor: inferVendor(rt.reviewerId, rt.reviewerModel),
+          res: subInv
+        });
+      } catch (subErr) {
+        panelErrors.push({
+          id: `${spec.provider}:${spec.model || "default"}`,
+          vendor: inferVendor(spec.provider, spec.model),
+          error: subErr.code || "PROVIDER_ERROR",
+          message: subErr.message || String(subErr)
+        });
+      }
+    }
+
+    const sortedPanel = [...panelEntries].sort((a, b) => rankInvestigationResult(b) - rankInvestigationResult(a));
+    const winningEntry = sortedPanel[0];
+    invRes = winningEntry.res;
     inv = invRes.data || {};
     validVerdict = ["clear", "challenge", "retract_prior"].includes(inv.verdict);
     obj = inv.objection || {};
-    updates = inv.ontology_updates || {};
+    updates = panelEntries.length > 1 ? mergePanelOntologyUpdates(panelEntries) : (inv.ontology_updates || {});
+
+    if (activeOverseers.length > 1 || rawPanel.length > 1) {
+      const verdicts = panelEntries.map((e) => e.res?.data?.verdict || "invalid");
+      const uniqueVerdicts = new Set(verdicts);
+      const agreement =
+        panelEntries.length === 1
+          ? (effStrategy === "rotate" ? "rotated_single" : "single_succeeded")
+          : uniqueVerdicts.size === 1
+            ? (verdicts[0] === "clear" ? "unanimous_clear" : verdicts[0] === "challenge" ? "unanimous_challenge" : "unanimous")
+            : "split";
+      panelSummary = {
+        strategy: effStrategy,
+        configured_count: rawPanel.length || activeOverseers.length,
+        vendors: Array.from(new Set(panelEntries.map((e) => e.vendor))),
+        agreement,
+        lead_selected: winningEntry.id,
+        overseers: panelEntries.map((e) => ({
+          id: e.id,
+          vendor: e.vendor,
+          verdict: e.res?.data?.verdict || "invalid",
+          impact: e.res?.data?.objection?.impact || "none",
+          summary: e.res?.data?.summary || "",
+          claim: e.res?.data?.objection?.claim || "",
+          elapsed_ms: e.res?.elapsed_ms || 0
+        })),
+        ...(panelErrors.length > 0 ? { errors: panelErrors } : {})
+      };
+    }
+
     const priorFailedChecks = (existingDoc.checks || []).filter((c) => c.status === "failed");
     const proposedPassedChecks = (updates.check_updates || []).filter(
       (u) =>
@@ -293,6 +436,7 @@ export function runReview({
       validVerdict &&
         ((inv.verdict === "challenge" && obj.impact === "material") ||
           proposedPassedChecks.length > 0 ||
+          (panelSummary?.agreement === "split") ||
           (inv.verdict === "clear" && (priorFailedChecks.length > 0 || phase === "committing")))
     );
     const canRunVerifier = Boolean(runtime.verifierId);
@@ -305,6 +449,7 @@ export function runReview({
           proposal,
           workItem,
           investigation: inv,
+          panelReports: panelSummary?.overseers || null,
           ontologyContext,
           auditingClear: inv.verdict === "clear" || inv.verdict === "retract_prior",
           proposedPassedChecks
@@ -320,7 +465,7 @@ export function runReview({
       verifierSkipReason = "not_required_for_phase_and_verdict";
     }
   } catch (err) {
-    const partialUsage = sumUsage(blindRes?.usage, invRes?.usage, verRes?.usage);
+    const partialUsage = sumUsage(blindRes?.usage, ...panelEntries.map((e) => e.res?.usage), verRes?.usage);
     if (calls > 0) {
       try {
         mutateProject(
@@ -727,9 +872,11 @@ export function runReview({
 
       const tokenUsage = {
         blind: blindRes?.usage || null,
-        investigate: invRes?.usage || null,
+        investigate: panelEntries.length > 1
+          ? sumUsage(...panelEntries.map((e) => e.res?.usage))
+          : (invRes?.usage || null),
         verify: verRes?.usage || null,
-        totals: sumUsage(blindRes?.usage, invRes?.usage, verRes?.usage)
+        totals: sumUsage(blindRes?.usage, ...panelEntries.map((e) => e.res?.usage), verRes?.usage)
       };
       if (!doc.usage_totals || typeof doc.usage_totals !== "object") {
         doc.usage_totals = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, provider_cost_usd: 0, calls: 0 };
@@ -751,7 +898,10 @@ export function runReview({
         work_item: workItem || null,
         workspace: effectiveWorkspace,
         web: effectiveWeb,
-        reviewer: `${runtime.reviewerId}:${runtime.reviewerModel}`,
+        reviewer: panelEntries.length > 1
+          ? panelEntries.map((e) => e.id).join(" + ")
+          : `${runtime.reviewerId}:${runtime.reviewerModel}`,
+        ...(panelSummary ? { panel: panelSummary } : {}),
         verifier_ran: Boolean(verRes),
         verifier: verRes ? `${runtime.verifierId}:${runtime.verifierModel}` : null,
         verifier_skip_reason: verifierSkipReason,

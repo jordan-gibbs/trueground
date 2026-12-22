@@ -2,7 +2,25 @@
 
 Independent, read-only oversight, epistemic memory, and live ground-truth checks for AI coding agents.
 
-Zero npm dependencies. Pure ESM. Node.js 22+. MIT license.
+[trueground.dev](https://trueground.dev) · Zero npm dependencies · Pure ESM · Node.js 22+ · MIT license.
+
+## What a Catch Looks Like
+
+When your coding agent drifts from your goal, cites stale API/pricing numbers, or claims tests pass when a file disagrees, Trueground blocks before the answer ships and hands back a structured fix:
+
+```text
+Trueground blocked this response on a verified defect.
+
+REQUIRED FIX (factual_error):
+  src/pricing.mjs hardcodes Cartesia managed agent cost at $0.06/min; live pricing dropped to $0.03/min ($3,000/mo vs $6,000/mo at 100k min/mo).
+ANCHOR: src/pricing.mjs:42
+VERIFIED EVIDENCE:
+  - https://cartesia.ai/pricing: "Managed voice agent rate: $0.03 per minute"
+REQUIRED CHECK BEFORE FINISHING:
+  Update src/pricing.mjs:42 and re-evaluate the self-host vs managed recommendation before replying.
+```
+
+Routine edits, file reads, and accurate answers stay completely silent.
 
 ## Install
 
@@ -64,6 +82,15 @@ trueground setup --non-interactive \
   --scope global --mode prompt+mcp --host cursor,gemini,opencode,copilot,amp,cline,pi \
   --reviewer codex --model gpt-6.3-astra \
   --verifier gemini --verifier-model auto
+
+# Multi-vendor overseer panel (Codex + Gemini checking Claude Code; splits escalate to Pass 3)
+trueground setup --non-interactive \
+  --scope global --mode hooks+mcp --host claude \
+  --overseers codex:gpt-6.3-astra,gemini:auto --strategy all \
+  --verifier claude
+
+# Auto-select all installed opposite-vendor CLIs as a panel
+trueground setup --non-interactive --scope global --host claude --panel
 
 # Direct HTTP API (OpenAI, OpenRouter, or local Ollama/vLLM)
 trueground setup --non-interactive \
@@ -137,9 +164,61 @@ Trueground separates the **host agent** doing the work (`--host`) from the **rev
 | `openai-compatible` | Stateless HTTP `POST /chat/completions` | `gpt-6.3-astra`, `gpt-6.2-sol`, OpenRouter IDs, local Ollama models |
 | `none` | Verifier only: disables Pass 3 | Single-pass review |
 
+## Cross-Vendor Oversight & Multi-Model Panels
+
+Developers switch their primary coding model every other week as new releases land. Running oversight on a **different vendor** than your active coding agent catches shared training blind spots, identical sycophancy habits, and overlapping knowledge cutoffs.
+
+### Why Oversee With the Vendor You Are Not Currently Using
+
+- **Break shared blind spots:** If you are coding with Claude Code this week, put Codex (`gpt-6.3-astra`) or Gemini (`auto`) in the overseer seat. When you switch to Codex next week, flip oversight to Claude (`opus`) or Gemini in one command.
+- **Independent web & tool habits:** Different model families search differently, read different files first, and question different assumptions.
+- **No vendor lock-in:** Keep your exact same local epistemic memory (`~/.trueground/` or `./.trueground/`), owner intent ledger, and living decisions even as you swap primary coding agents and overseers over time.
+
+### One-Command Swaps When You Switch Models
+
+```bash
+# Coding in Claude Code this week -> oversee with OpenAI Codex
+trueground config set reviewer.provider codex
+trueground config set reviewer.model gpt-6.3-astra
+
+# Switched to Codex CLI next week -> oversee with Anthropic Claude
+trueground config set reviewer.provider claude
+trueground config set reviewer.model opus
+
+# Switched to Gemini CLI or OpenCode -> oversee with Codex + Claude panel
+trueground setup --non-interactive --scope global --host gemini \
+  --overseers codex:gpt-6.3-astra,claude:opus --strategy rotate
+```
+
+### Multi-Vendor Overseer Panels (`--panel`, `--overseers`, `--strategy`)
+
+Trueground can run multiple overseers from different vendors together in Pass 2:
+
+```bash
+# Auto-build an opposite-vendor panel from every CLI installed on this machine
+trueground setup --non-interactive --scope global --host claude --panel
+
+# Explicit multi-vendor panel (supports provider, provider:model, or provider:model@effort)
+trueground setup --non-interactive --scope global --host claude \
+  --overseers codex:gpt-6.3-astra@medium,gemini:auto \
+  --strategy all \
+  --verifier claude
+
+# One-off multi-vendor review from the CLI
+trueground review \
+  --goal "Choose inference stack for 100k req/day" \
+  --proposal "Rent 4 dedicated H100s" \
+  --overseers codex:gpt-6.3-astra,gemini:gemini-4-carbon \
+  --strategy all
+```
+
+Choose between two panel strategies:
+- **`all` (default):** Runs every configured overseer read-only in Pass 2. If vendors disagree (for example, Codex says `clear` while Gemini finds a material `factual_error`), Trueground records `agreement: "split"`, surfaces the strongest verified objection, and automatically escalates all panel reports to the Pass 3 verifier to adjudicate.
+- **`rotate`:** Cycles across configured vendors turn by turn (`revision % overseers.length`), giving you cross-vendor diversity over long sessions at single-overseer token cost and latency.
+
 ### Dynamic Per-Review Model Selection
 
-By default (`policy.allow_agent_model_override: true`), an agent calling `trueground_review` via MCP can select a specific reviewer or verifier for that review (`reviewer_provider`, `reviewer_model`, `reviewer_effort`, `verifier_provider`, `verifier_model`). For example, Claude Code can request `codex` with `gpt-6.3-astra` for an architecture audit or `gemini` for a fast second opinion. Disable overrides anytime:
+By default (`policy.allow_agent_model_override: true`), an agent calling `trueground_review` via MCP can select a specific reviewer, verifier, or multi-vendor panel for that review (`reviewer_provider`, `reviewer_model`, `reviewer_effort`, `overseers`, `overseer_strategy`, `verifier_provider`, `verifier_model`). For example, Claude Code can request `codex` with `gpt-6.3-astra` for an architecture audit or `overseers: ["codex:gpt-6.3-astra", "gemini:auto"]` for a high-stakes decision. Disable overrides anytime:
 
 ```bash
 trueground config set policy.allow_agent_model_override false
@@ -175,6 +254,7 @@ trueground config set reviewer.provider codex
 trueground config set reviewer.model gpt-6.3-astra
 trueground config set reviewer.reasoning_effort medium
 trueground config set reviewer.web true
+trueground config set overseer_strategy rotate
 trueground config set verifier.provider claude
 trueground config set hooks.block_on_minor false
 ```

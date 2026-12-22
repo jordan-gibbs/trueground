@@ -1,6 +1,6 @@
 {
   "name": "trueground",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "Independent, read-only oversight, epistemic memory, and live ground-truth checks for AI coding agents (Claude Code, Codex, Gemini CLI, Cursor, OpenCode, Copilot, Amp, Cline, Pi, Antigravity, MCP).",
   "homepage": "https://trueground.dev",

@@ -187,6 +187,76 @@ export const BASELINE_CATALOG = {
 
 export const PROVIDER_ORDER = Object.keys(BASELINE_CATALOG);
 
+export function inferVendor(provider, model = null) {
+  const p = String(provider || "").trim().toLowerCase();
+  const m = String(model || "").trim().toLowerCase();
+  if (m) {
+    if (/(^|\/)(claude|opus|sonnet|haiku|fable)/.test(m) || m.startsWith("anthropic/")) return "anthropic";
+    if (/(^|\/)(gpt-|o1|o3|o4|codex)/.test(m) || m.startsWith("openai/")) return "openai";
+    if (/(^|\/)gemini/.test(m) || m.startsWith("google/")) return "google";
+    if (/(^|\/)deepseek/.test(m) || m.startsWith("deepseek/")) return "deepseek";
+    if (/(^|\/)grok/.test(m) || m.startsWith("x-ai/")) return "xai";
+    if (/(^|\/)qwen/.test(m) || m.startsWith("qwen/")) return "qwen";
+    if (/(^|\/)llama/.test(m) || m.startsWith("meta")) return "meta";
+  }
+  if (p === "codex") return "openai";
+  if (p === "claude") return "anthropic";
+  if (p === "gemini") return "google";
+  if (p === "copilot") return "github";
+  if (p === "amp") return "sourcegraph";
+  if (p === "cursor-agent" || p === "cursor") return "cursor";
+  return p || "unknown";
+}
+
+export function parseOverseerSpec(raw) {
+  if (!raw) return null;
+  if (typeof raw === "object") {
+    const provider = String(raw.provider || "").trim().toLowerCase();
+    if (!provider) return null;
+    return {
+      provider,
+      model: raw.model ? String(raw.model).trim() : null,
+      reasoning_effort: raw.reasoning_effort ? String(raw.reasoning_effort).trim() : null,
+      base_url: raw.base_url ? String(raw.base_url).trim() : null,
+      api_key_env: raw.api_key_env ? String(raw.api_key_env).trim() : null
+    };
+  }
+  const s = String(raw).trim();
+  if (!s) return null;
+  let rest = s;
+  let reasoning_effort = null;
+  const atIdx = rest.lastIndexOf("@");
+  if (atIdx > 0 && !rest.slice(atIdx + 1).includes("/")) {
+    reasoning_effort = rest.slice(atIdx + 1).trim() || null;
+    rest = rest.slice(0, atIdx).trim();
+  }
+  const colonIdx = rest.indexOf(":");
+  const provider = (colonIdx > 0 ? rest.slice(0, colonIdx) : rest).trim().toLowerCase();
+  const model = colonIdx > 0 ? (rest.slice(colonIdx + 1).trim() || null) : null;
+  if (!provider) return null;
+  return { provider, model, reasoning_effort, base_url: null, api_key_env: null };
+}
+
+export function parseOverseerList(input) {
+  if (!input) return [];
+  const items = Array.isArray(input)
+    ? input.flatMap((x) => (typeof x === "string" ? x.split(",") : [x]))
+    : typeof input === "string"
+      ? input.split(",")
+      : [input];
+  const out = [];
+  const seen = new Set();
+  for (const item of items) {
+    const parsed = parseOverseerSpec(item);
+    if (!parsed) continue;
+    const key = `${parsed.provider}:${parsed.model || ""}:${parsed.reasoning_effort || ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(parsed);
+  }
+  return out;
+}
+
 const NON_CHAT_MODEL_RE = /(embedding|embed|tts|audio|image|whisper|transcribe|realtime|live-translate|moderation|dall-e|sora|veo|lyria|nano-banana|aqa)/i;
 
 function runProbeSafe(executable, args, timeoutMs = 6000) {

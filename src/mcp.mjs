@@ -1,6 +1,6 @@
 import readline from "node:readline";
-import { readCachedModelCatalog } from "./catalog.mjs";
-import { VALID_PROVIDERS, VALID_VERIFIER_PROVIDERS, loadConfig } from "./config.mjs";
+import { parseOverseerList, readCachedModelCatalog } from "./catalog.mjs";
+import { VALID_OVERSEER_STRATEGIES, VALID_PROVIDERS, VALID_VERIFIER_PROVIDERS, loadConfig } from "./config.mjs";
 import {
   buildCompactOntologyContext,
   recordLivingDecision,
@@ -36,6 +36,16 @@ export const MCP_TOOLS = [
         },
         reviewer_model: { type: "string", description: "Optional reviewer model override (e.g. gpt-6.3-astra, claude-opus-5-6, opus, gemini-4-carbon)." },
         reviewer_effort: { type: "string", description: "Optional reasoning effort override (low, medium, high, xhigh, max)." },
+        overseers: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional multi-vendor overseer panel (e.g. ['codex:gpt-6.3-astra', 'gemini:auto'])."
+        },
+        overseer_strategy: {
+          type: "string",
+          enum: ["all", "rotate"],
+          description: "Multi-vendor panel mode: 'all' runs every overseer in Pass 2 and escalates splits to Pass 3; 'rotate' cycles vendors per turn."
+        },
         verifier_provider: {
           type: "string",
           enum: ["codex", "claude", "gemini", "opencode", "copilot", "cursor-agent", "amp", "cline", "pi", "openai-compatible", "none"],
@@ -150,7 +160,7 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, fakeHandle
       result: {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: "trueground", version: "1.0.0" }
+        serverInfo: { name: "trueground", version: "1.1.0" }
       }
     };
   }
@@ -176,11 +186,25 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, fakeHandle
         const webAllowed = cfg.reviewer?.web !== false;
         const revProv = allowModelOverride && args.reviewer_provider ? String(args.reviewer_provider).trim() : null;
         const verProv = allowModelOverride && args.verifier_provider ? String(args.verifier_provider).trim() : null;
+        const parsedOverseers = allowModelOverride && Array.isArray(args.overseers) && args.overseers.length > 0
+          ? parseOverseerList(args.overseers)
+          : null;
+        const ovStrat = allowModelOverride && args.overseer_strategy ? String(args.overseer_strategy).trim() : null;
         if (revProv && !VALID_PROVIDERS.has(revProv)) {
           throw new TruegroundError("INVALID_PROVIDER", `Unsupported reviewer_provider "${revProv}".`, 2);
         }
         if (verProv && !VALID_VERIFIER_PROVIDERS.has(verProv)) {
           throw new TruegroundError("INVALID_PROVIDER", `Unsupported verifier_provider "${verProv}".`, 2);
+        }
+        if (parsedOverseers) {
+          for (const ov of parsedOverseers) {
+            if (!VALID_PROVIDERS.has(ov.provider)) {
+              throw new TruegroundError("INVALID_PROVIDER", `Unsupported overseer provider "${ov.provider}".`, 2);
+            }
+          }
+        }
+        if (ovStrat && !VALID_OVERSEER_STRATEGIES.has(ovStrat)) {
+          throw new TruegroundError("INVALID_INPUT", `Unsupported overseer_strategy "${ovStrat}".`, 2);
         }
 
         data = runReview({
@@ -197,6 +221,8 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, fakeHandle
           reviewerProvider: revProv,
           reviewerModel: allowModelOverride && args.reviewer_model !== undefined ? args.reviewer_model : null,
           reviewerEffort: allowModelOverride && args.reviewer_effort !== undefined ? args.reviewer_effort : null,
+          overseers: parsedOverseers,
+          overseerStrategy: ovStrat,
           verifierProvider: verProv,
           verifierModel: allowModelOverride && args.verifier_model !== undefined ? args.verifier_model : null,
           evidenceDir: effEvDir,
@@ -213,6 +239,8 @@ export function handleMcpRequest(msg, { stateDir, evidenceDir = null, fakeHandle
           : null;
         const modelSummary = {
           reviewer: { provider: cfg.reviewer.provider, model: cfg.reviewer.model, effort: cfg.reviewer.reasoning_effort, web: cfg.reviewer.web },
+          overseers: Array.isArray(cfg.overseers) ? cfg.overseers : [],
+          overseer_strategy: cfg.overseer_strategy || "all",
           verifier: { provider: cfg.verifier.provider, model: cfg.verifier.model, enabled: cfg.verifier.enabled !== false },
           allow_agent_model_override: cfg.policy?.allow_agent_model_override !== false,
           ...(availableProviders ? { hydrated_providers: availableProviders } : {})
