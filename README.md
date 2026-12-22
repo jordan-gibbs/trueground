@@ -1,10 +1,18 @@
+<p align="center">
+  <a href="https://trueground.dev">
+    <img src="assets/hero.webp" alt="Trueground: Independent, read-only oversight, live web checks, and compaction-proof memory outside your coding agent's chat" width="100%">
+  </a>
+</p>
+
 # Trueground
 
 Independent, read-only oversight, epistemic memory, and live ground-truth checks for AI coding agents.
 
-[trueground.dev](https://trueground.dev) · Zero npm dependencies · Pure ESM · Node.js 22+ · MIT license.
+[trueground.dev](https://trueground.dev) · [Install](#install) · [Cross-Vendor Panels](#cross-vendor-oversight--multi-model-panels) · [How It Works](#how-it-works) · [Agent Setup Playbook](SETUP.md) · MIT license
 
 ## What a Catch Looks Like
+
+![Tunnel vision versus outside review with Trueground](assets/in-chat.webp)
 
 When your coding agent drifts from your goal, cites stale API/pricing numbers, or claims tests pass when a file disagrees, Trueground blocks before the answer ships and hands back a structured fix:
 
@@ -225,6 +233,8 @@ trueground config set policy.allow_agent_model_override false
 ```
 
 ## How It Works
+
+![Three isolated passes outside the working thread with compaction-proof local epistemic memory](assets/architecture.webp)
 
 Trueground runs outside your working agent's conversation so it never shares the same tunnel vision:
 
