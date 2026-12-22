@@ -1,12 +1,12 @@
 <p align="center">
   <a href="https://trueground.dev">
-    <img src="assets/hero.webp" alt="Trueground: Independent, read-only oversight, live web checks, and compaction-proof memory outside your coding agent's chat" width="100%">
+    <img src="assets/hero.webp" alt="Trueground: Your AI agent leads you astray" width="100%">
   </a>
 </p>
 
-# Trueground
+# Trueground: Your AI agent leads you astray
 
-Independent, read-only oversight, epistemic memory, and live ground-truth checks for AI coding agents.
+It flatters your hunches, invents facts to match your direction, and drifts off your goal while sounding completely sure. Trueground runs alongside your main model outside the chat, pairing read-only repo inspection, live web checks, and cross-vendor panels to stop bad assumptions before they ship.
 
 [trueground.dev](https://trueground.dev) · [Install](#install) · [Cross-Vendor Panels](#cross-vendor-oversight--multi-model-panels) · [How It Works](#how-it-works) · [Agent Setup Playbook](SETUP.md) · MIT license
 
@@ -233,8 +233,6 @@ trueground config set policy.allow_agent_model_override false
 ```
 
 ## How It Works
-
-![Three isolated passes outside the working thread with compaction-proof local epistemic memory](assets/architecture.webp)
 
 Trueground runs outside your working agent's conversation so it never shares the same tunnel vision:
 
