@@ -14,6 +14,79 @@ import {
 const MUTATING_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 const EXEC_TOOLS = new Set(["Bash", "bash", "PowerShell", "powershell", "pwsh", "execute_command", "run_command"]);
 
+const ENV_VAR_VALUE_RE = /^(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|\$env:[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%|<[^>]+>|\.{2,})$/;
+
+const SECRET_RULES = [
+  {
+    kind: "bearer_token",
+    re: /\b(Bearer\s+)(["']?)([A-Za-z0-9._~+/=-]{14,})\2/gi,
+    replace: (m, prefix, quote, val) => (ENV_VAR_VALUE_RE.test(val) ? m : `${prefix}${quote}[REDACTED_SECRET:bearer_token]${quote}`)
+  },
+  {
+    kind: "provider_api_key",
+    re: /\b(sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{14,}|tg_(?:live|test)_[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{12,})\b/g,
+    replace: () => "[REDACTED_SECRET:provider_api_key]"
+  },
+  {
+    kind: "inline_api_key_assignment",
+    re: /\b([A-Z0-9_]*(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|SECRET_KEY|BEARER_TOKEN|PRIVATE_KEY)\s*=\s*)(["']?)([^\s"'`;&|]{12,})\2/g,
+    replace: (m, prefix, quote, val) => (ENV_VAR_VALUE_RE.test(val) ? m : `${prefix}${quote}[REDACTED_SECRET:inline_api_key]${quote}`)
+  },
+  {
+    kind: "cli_secret_flag",
+    re: /(--(?:api-key|token|secret|auth-token|bearer)\s+)(["']?)([^\s"'`;&|]{14,})\2/gi,
+    replace: (m, prefix, quote, val) => (ENV_VAR_VALUE_RE.test(val) ? m : `${prefix}${quote}[REDACTED_SECRET:cli_secret_flag]${quote}`)
+  }
+];
+
+export function redactSensitiveText(text) {
+  let out = String(text || "");
+  if (!out) return { text: "", findings: [] };
+  const findings = new Set();
+  for (const rule of SECRET_RULES) {
+    out = out.replace(rule.re, (...args) => {
+      const rep = rule.replace(...args);
+      if (rep !== args[0]) findings.add(rule.kind);
+      return rep;
+    });
+  }
+  return { text: out, findings: Array.from(findings) };
+}
+
+function extractToolResultText(content) {
+  if (typeof content === "string") return content.trim();
+  if (!Array.isArray(content)) return "";
+  const parts = [];
+  for (const blk of content) {
+    if (!blk || typeof blk !== "object") continue;
+    if (typeof blk.text === "string" && blk.text.trim()) parts.push(blk.text.trim());
+    else if (typeof blk.content === "string" && blk.content.trim()) parts.push(blk.content.trim());
+  }
+  return parts.join("\n").trim();
+}
+
+function resolveHookHost(payload = {}, explicitHost = null) {
+  if (explicitHost) return String(explicitHost).trim().toLowerCase();
+  const ev = String(payload?.hook_event_name || payload?.event || "").trim();
+  if (ev === "BeforeAgent" || ev === "AfterAgent") return "gemini";
+  if (ev === "beforeSubmitPrompt" || ev === "stop") return "cursor";
+  if (payload?.prompt_response !== undefined) return "gemini";
+  if (payload?.conversation_id !== undefined || Array.isArray(payload?.workspace_roots)) return "cursor";
+  return "claude";
+}
+
+function resolvePayloadCwd(payload = {}) {
+  if (typeof payload?.cwd === "string" && payload.cwd.trim()) return payload.cwd.trim();
+  if (Array.isArray(payload?.workspace_roots) && typeof payload.workspace_roots[0] === "string" && payload.workspace_roots[0].trim()) {
+    return payload.workspace_roots[0].trim();
+  }
+  return process.cwd();
+}
+
+function resolvePayloadSessionId(payload = {}) {
+  return String(payload?.session_id || payload?.conversation_id || payload?.turn_id || "default");
+}
+
 export function isTrivialReadOnlyCommand(cmd) {
   const s = String(cmd || "").trim();
   if (!s) return true;
@@ -69,14 +142,19 @@ function summarizeToolUse(blk) {
   const name = String(blk.name || "tool");
   const inp = blk.input && typeof blk.input === "object" ? blk.input : {};
   const fullCommand = typeof inp.command === "string" ? inp.command : null;
+  const cmdRedacted = fullCommand !== null ? redactSensitiveText(fullCommand) : null;
   const target =
     inp.file_path ||
     inp.path ||
     inp.notebook_path ||
-    (fullCommand ? fullCommand.slice(0, 140) : "") ||
+    (cmdRedacted ? cmdRedacted.text.slice(0, 220) : "") ||
     (typeof inp.query === "string" ? inp.query.slice(0, 120) : "");
   const out = { name, target: String(target || "") };
-  if (fullCommand !== null) out.fullCommand = fullCommand;
+  if (fullCommand !== null) {
+    out.fullCommand = fullCommand;
+    out.commandRedacted = cmdRedacted.text;
+    if (cmdRedacted.findings.length > 0) out.secretFindings = cmdRedacted.findings;
+  }
   if (blk.id) out.completed = false;
   return out;
 }
@@ -122,6 +200,14 @@ export function parseClaudeTranscript(transcriptPath) {
             if (matched) {
               matched.completed = true;
               if (blk.is_error === true) matched.errored = true;
+              const rawOut = extractToolResultText(blk.content);
+              if (rawOut) {
+                const red = redactSensitiveText(rawOut.replace(/\s+/g, " ").trim());
+                matched.outputPreview = red.text.slice(0, 320);
+                if (red.findings.length > 0) {
+                  matched.outputSecretFindings = red.findings;
+                }
+              }
             }
           }
         }
@@ -289,16 +375,17 @@ export function evaluateStopSignificance({
   return { run: false, reason: "routine_turn", turnHash };
 }
 
-export function handleUserPromptHook(payload = {}, { stateDir = null, now = nowIso } = {}) {
-  const cwd = payload.cwd || process.cwd();
-  if (shouldBypassHooks(cwd)) return {};
+export function handleUserPromptHook(payload = {}, { stateDir = null, host = null, now = nowIso } = {}) {
+  const hookHost = resolveHookHost(payload, host);
+  const cwd = resolvePayloadCwd(payload);
+  if (shouldBypassHooks(cwd)) return hookHost === "cursor" ? { continue: true } : {};
   const prompt = String(payload.prompt || "").trim();
-  if (!prompt || isSystemWrapperPrompt(prompt)) return {};
+  if (!prompt || isSystemWrapperPrompt(prompt)) return hookHost === "cursor" ? { continue: true } : {};
 
-  const sid = String(payload.session_id || "default");
+  const sid = resolvePayloadSessionId(payload);
   const resolved = resolveStateAndProjectForCwd(cwd, stateDir, sid, (sd) => loadConfig(sd));
   const cfg = loadConfig(resolved.stateDir);
-  if (cfg.hooks?.enabled === false) return {};
+  if (cfg.hooks?.enabled === false) return hookHost === "cursor" ? { continue: true } : {};
 
   const { doc } = mutateProject(
     resolved.stateDir,
@@ -315,6 +402,9 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, now = nowI
       if (d.conversation_log.length > 80) {
         d.conversation_log = d.conversation_log.slice(-80);
       }
+      if (d.hook_meta?.sessions?.[sid]) {
+        d.hook_meta.sessions[sid].consecutive_blocks = 0;
+      }
       return d;
     },
     { workspace: resolved.workspace, now }
@@ -327,7 +417,7 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, now = nowI
   const lastErr = getSessionMeta(doc, sid).last_error || null;
 
   if (openChallenges.length === 0 && failedChecks.length === 0 && reconsiderDecs.length === 0 && activePurposes.length === 0 && !lastErr) {
-    return {};
+    return hookHost === "cursor" ? { continue: true } : {};
   }
 
   const notes = [];
@@ -347,15 +437,32 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, now = nowI
     notes.push(`Living decisions to reconsider: ${reconsiderDecs.map((d) => `${d.title} (${d.id})`).join(", ")}`);
   }
 
+  const additionalContext = `[Trueground active memory for ${doc.project_id}]\n${notes.join("\n")}`;
+  const errNotice = lastErr
+    ? `Trueground notice: previous review did not complete (${lastErr.code}: ${String(lastErr.message || "").slice(0, 120)}).`
+    : null;
+
+  if (hookHost === "cursor") {
+    return {
+      continue: true,
+      agent_message: additionalContext,
+      ...(errNotice ? { user_message: errNotice } : {})
+    };
+  }
+  if (hookHost === "gemini") {
+    return {
+      ...(errNotice ? { systemMessage: errNotice } : {}),
+      hookSpecificOutput: {
+        hookEventName: "BeforeAgent",
+        additionalContext
+      }
+    };
+  }
   return {
-    ...(lastErr
-      ? {
-          systemMessage: `Trueground notice: previous review did not complete (${lastErr.code}: ${String(lastErr.message || "").slice(0, 120)}).`
-        }
-      : {}),
+    ...(errNotice ? { systemMessage: errNotice } : {}),
     hookSpecificOutput: {
       hookEventName: "UserPromptSubmit",
-      additionalContext: `[Trueground active memory for ${doc.project_id}]\n${notes.join("\n")}`
+      additionalContext
     }
   };
 }
@@ -418,11 +525,36 @@ export function formatBlockReason(receipt) {
   return lines.join("\n");
 }
 
-export function handleStopHook(payload = {}, { stateDir = null, fakeHandler = null, now = nowIso } = {}) {
-  const cwd = payload.cwd || process.cwd();
+function formatTurnToolTrace(tools = []) {
+  if (!Array.isArray(tools) || tools.length === 0) return "";
+  const prioritized = [
+    ...tools.filter((t) => (t.secretFindings && t.secretFindings.length > 0) || t.errored || MUTATING_TOOLS.has(t.name) || EXEC_TOOLS.has(t.name)),
+    ...tools.filter((t) => !(t.secretFindings && t.secretFindings.length > 0) && !t.errored && !MUTATING_TOOLS.has(t.name) && !EXEC_TOOLS.has(t.name))
+  ].slice(0, 16);
+  const lines = [];
+  for (const t of prioritized) {
+    const status = t.errored ? "ERROR" : (t.completed === false ? "pending" : "ok");
+    const cmdOrTarget = t.commandRedacted ? t.commandRedacted.slice(0, 260) : String(t.target || "").slice(0, 220);
+    const credTag =
+      Array.isArray(t.secretFindings) && t.secretFindings.length > 0
+        ? ` [LITERAL_CREDENTIAL_IN_COMMAND: ${t.secretFindings.join(", ")} (raw value redacted)]`
+        : "";
+    let line = `- ${t.name} [${status}]: ${cmdOrTarget}${credTag}`;
+    const showOut = t.outputPreview && (t.errored || EXEC_TOOLS.has(t.name) || (t.secretFindings && t.secretFindings.length > 0));
+    if (showOut) {
+      line += `\n  output: "${String(t.outputPreview).slice(0, 260)}"`;
+    }
+    lines.push(line);
+  }
+  return `\n\nTools executed this turn (redacted trace):\n${lines.join("\n")}`;
+}
+
+export function handleStopHook(payload = {}, { stateDir = null, host = null, fakeHandler = null, now = nowIso } = {}) {
+  const hookHost = resolveHookHost(payload, host);
+  const cwd = resolvePayloadCwd(payload);
   if (shouldBypassHooks(cwd)) return {};
 
-  const sid = String(payload.session_id || "default");
+  const sid = resolvePayloadSessionId(payload);
   const resolved = resolveStateAndProjectForCwd(cwd, stateDir, sid, (sd) => loadConfig(sd));
   const cfg = loadConfig(resolved.stateDir);
   if (cfg.hooks?.enabled === false) return {};
@@ -443,11 +575,12 @@ export function handleStopHook(payload = {}, { stateDir = null, fakeHandler = nu
     }
   };
 
-  if (payload.stop_hook_active === true) {
+  const loopActive = Boolean(payload.stop_hook_active === true) || Number(payload.loop_count || 0) > 0;
+  if (loopActive) {
     mutateProject(
       resolved.stateDir,
       resolved.projectId,
-      (d) => setSessionMeta(d, { awaiting_recheck: true }),
+      (d) => setSessionMeta(d, { awaiting_recheck: true, consecutive_blocks: 0 }),
       { workspace: resolved.workspace, now }
     );
     return {};
@@ -458,9 +591,32 @@ export function handleStopHook(payload = {}, { stateDir = null, fakeHandler = nu
     .filter((e) => e.role === "owner" && e.source === "user_prompt_hook" && String(e.session_id || "default") === sid && e.text)
     .map((e) => e.text)
     .slice(-15);
-  const latestUser = authenticatedOwnerPrompts[authenticatedOwnerPrompts.length - 1] || parsed.latestUser || "";
+  const inlinePrompt = typeof payload.prompt === "string" && payload.prompt.trim() && !isSystemWrapperPrompt(payload.prompt)
+    ? payload.prompt.trim()
+    : "";
+  const latestUser = authenticatedOwnerPrompts[authenticatedOwnerPrompts.length - 1] || parsed.latestUser || inlinePrompt || "";
 
-  const fallbackAssistant = String(payload.last_assistant_message || payload.assistant_message || "").trim();
+  // Cross-host repeat-block loop guard (protects Gemini AfterAgent and other hosts that omit stop_hook_active).
+  const prevMeta = getSessionMeta(existingDoc, sid);
+  const promptHash = shortHash(latestUser.slice(-500));
+  const lastBlockMs = prevMeta.last_block_at ? Date.parse(prevMeta.last_block_at) : 0;
+  const nowMs = Date.parse(now()) || Date.now();
+  if (
+    Number(prevMeta.consecutive_blocks || 0) >= 1 &&
+    prevMeta.last_blocked_prompt_hash === promptHash &&
+    lastBlockMs > 0 &&
+    Math.abs(nowMs - lastBlockMs) < 180_000
+  ) {
+    mutateProject(
+      resolved.stateDir,
+      resolved.projectId,
+      (d) => setSessionMeta(d, { awaiting_recheck: true, consecutive_blocks: 0 }),
+      { workspace: resolved.workspace, now }
+    );
+    return {};
+  }
+
+  const fallbackAssistant = String(payload.last_assistant_message || payload.prompt_response || payload.assistant_message || "").trim();
   const fullAssistant = parsed.latestAssistant || fallbackAssistant;
   const finalAssistant = parsed.finalAssistantText || fallbackAssistant;
 
@@ -470,7 +626,7 @@ export function handleStopHook(payload = {}, { stateDir = null, fakeHandler = nu
     latestTurnTools: parsed.latestTurnTools,
     projectDoc: existingDoc,
     sessionId: sid,
-    stopHookActive: Boolean(payload.stop_hook_active),
+    stopHookActive: loopActive,
     skipBlindDefault: cfg.hooks?.skip_blind_on_stop !== false
   });
 
@@ -478,19 +634,21 @@ export function handleStopHook(payload = {}, { stateDir = null, fakeHandler = nu
     return {};
   }
 
+  const effectiveOwnerPrompts = authenticatedOwnerPrompts.length > 0
+    ? authenticatedOwnerPrompts
+    : (inlinePrompt ? [inlinePrompt] : []);
   const goalText =
-    authenticatedOwnerPrompts.length > 0
-      ? `Owner messages in this session:\n${authenticatedOwnerPrompts.slice(-5).map((m, i) => `${i + 1}. ${m.slice(0, 600)}`).join("\n")}`
+    effectiveOwnerPrompts.length > 0
+      ? `Owner messages in this session:\n${effectiveOwnerPrompts.slice(-5).map((m, i) => `${i + 1}. ${m.slice(0, 600)}`).join("\n")}`
       : `Help the owner accomplish their goal cleanly in workspace ${resolved.workspace}.`;
 
-  const toolSummary =
-    parsed.latestTurnTools.length > 0
-      ? `\n\nTools executed this turn:\n${parsed.latestTurnTools.slice(0, 20).map((t) => `- ${t.name}: ${t.target}`).join("\n")}`
-      : "";
-  const tailBody = fullAssistant.length > 8000 ? `[...earlier turn text truncated...]\n${fullAssistant.slice(-8000)}` : fullAssistant;
+  const toolSummary = formatTurnToolTrace(parsed.latestTurnTools);
+  const redactedFull = redactSensitiveText(fullAssistant).text;
+  const redactedFinal = redactSensitiveText(finalAssistant).text;
+  const tailBody = redactedFull.length > 8000 ? `[...earlier turn text truncated...]\n${redactedFull.slice(-8000)}` : redactedFull;
   const conclusionSection =
-    finalAssistant && finalAssistant !== fullAssistant
-      ? `Final assistant conclusion:\n${finalAssistant.slice(-4000)}\n\nRecent turn context:\n${tailBody.slice(-4000)}`
+    redactedFinal && redactedFinal !== redactedFull
+      ? `Final assistant conclusion:\n${redactedFinal.slice(-4000)}\n\nRecent turn context:\n${tailBody.slice(-4000)}`
       : `Latest assistant response:\n${tailBody}`;
   const proposalText = `${conclusionSection}${toolSummary}`;
 
@@ -505,7 +663,7 @@ export function handleStopHook(payload = {}, { stateDir = null, fakeHandler = nu
       phase: sig.phase,
       workspace: resolved.workspace,
       web: cfg.reviewer?.web !== undefined ? Boolean(cfg.reviewer.web) : true,
-      ownerPrompts: authenticatedOwnerPrompts,
+      ownerPrompts: effectiveOwnerPrompts,
       authenticatedOwnerPrompts,
       skipBlind: sig.skipBlind,
       evidenceDir: cfg.evidence_dir || null,
@@ -555,15 +713,23 @@ export function handleStopHook(payload = {}, { stateDir = null, fakeHandler = nu
         last_reviewed_hash: sig.turnHash,
         awaiting_recheck: false,
         last_error: receipt.verifier_error || null,
-        ...(shouldBlock ? { last_block_at: now() } : {})
+        consecutive_blocks: shouldBlock ? Number(prevMeta.consecutive_blocks || 0) + 1 : 0,
+        ...(shouldBlock ? { last_block_at: now(), last_blocked_prompt_hash: promptHash } : {})
       }),
     { workspace: resolved.workspace, now }
   );
 
   if (shouldBlock) {
+    const reason = formatBlockReason(receipt);
+    if (hookHost === "gemini") {
+      return { decision: "deny", reason };
+    }
+    if (hookHost === "cursor") {
+      return { followup_message: reason };
+    }
     return {
       decision: "block",
-      reason: formatBlockReason(receipt)
+      reason
     };
   }
   return {};

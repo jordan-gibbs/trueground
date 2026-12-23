@@ -656,6 +656,7 @@ export function runClaudeAgent({
       "--strict-mcp-config",
       "--settings", '{"disableAllHooks":true}',
       "--tools", toolsList,
+      ...(toolsList ? ["--allowedTools", toolsList] : []),
       "--permission-mode", "dontAsk",
       "--disable-slash-commands",
       "--no-session-persistence",

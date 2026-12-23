@@ -124,7 +124,8 @@ function buildVerifierPrompt({
   panelReports = null,
   ontologyContext,
   auditingClear,
-  proposedPassedChecks
+  proposedPassedChecks,
+  landscapeCards = []
 }) {
   return [
     auditingClear
@@ -133,6 +134,9 @@ function buildVerifierPrompt({
     "Use your read-only tools to directly inspect the cited files/lines/results in the workspace. Never take the reviewer or builder at face value.",
     Array.isArray(panelReports) && panelReports.length > 1
       ? "MULTI-VENDOR PANEL INPUT: Multiple independent overseers from different vendors inspected this turn. Audit any disagreement between overseers directly against workspace and primary-source evidence."
+      : "",
+    landscapeCards.length > 0
+      ? "LANDSCAPE GROUND TRUTH: Dated primary-source facts from Trueground landscape are included under landscape_ground_truth. Use them directly to corroborate or refute external factual claims before running extra web searches."
       : "",
     auditingClear
       ? "Check whether the reviewer missed a concrete material defect or rubber-stamped a failed check without real passing evidence. Set relation='supports_builder' when the clear/retraction verdict holds with no missed material defect (do NOT use 'contradicts_objection' for a valid clear!). Set missed_material_issue=true ONLY if you directly verify a material issue AND include at least one non-builder verified_evidence item with a concrete file/URL locator and verbatim quote."
@@ -151,6 +155,7 @@ function buildVerifierPrompt({
         work_item: workItem || null,
         reviewer_output: investigation,
         ...(Array.isArray(panelReports) && panelReports.length > 1 ? { panel_reports: panelReports } : {}),
+        ...(landscapeCards.length > 0 ? { landscape_ground_truth: landscapeCards } : {}),
         proposed_passed_checks: proposedPassedChecks,
         project_state: ontologyContext
       },
@@ -484,7 +489,8 @@ export function runReview({
             panelReports: panelSummary?.overseers || null,
             ontologyContext,
             auditingClear: inv.verdict === "clear" || inv.verdict === "retract_prior",
-            proposedPassedChecks
+            proposedPassedChecks,
+            landscapeCards: landscapeRes?.cards || []
           }),
           workspace: effectiveWorkspace,
           web: effectiveWeb,

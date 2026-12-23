@@ -33,8 +33,8 @@ Unless the user already specified all preferences in their prompt, send **one br
 1. **Scope:** `global` (all repos via `~/.trueground/`, automatically isolated per repo) or `local` (this repo only via `./.trueground/`; automatically adds `.trueground/` to `.gitignore` in git repos).
 2. **Host agent(s):** default to the user's current agent (or any combination of detected hosts: `claude`, `codex`, `gemini`, `cursor`, `antigravity`, `opencode`, `copilot`, `amp`, `cline`, `pi`).
 3. **Mode:**
-   - `hooks+mcp` (recommended for Claude Code: automatic `UserPromptSubmit` + `Stop` hooks plus MCP tools)
-   - `prompt+mcp` (recommended for Codex, Gemini CLI, Cursor, Antigravity, OpenCode, Copilot, Amp, Cline, Pi, or Claude Code without hooks: wires MCP + a clean removable prompt block; note Cursor, Antigravity, Copilot, and Cline use repo-local instructions rather than global prompt files)
+   - `hooks+mcp` (recommended for Claude Code, Codex CLI, Gemini CLI, and Cursor: automatic prompt + stop lifecycle hooks with secret-redacted turn tool-trace plus MCP tools)
+   - `prompt+mcp` (recommended for Antigravity, OpenCode, Copilot, Amp, Cline, Pi, or hook-capable hosts if the user prefers manual MCP reviews: wires MCP + a clean removable prompt block; note Cursor, Antigravity, Copilot, and Cline use repo-local instructions rather than global prompt files)
    - `mcp` (MCP tools only, zero hooks, zero prompt edits; note Pi has no built-in MCP server config, so `--mode mcp` makes zero edits on Pi)
 4. **Reviewer, Multi-Vendor Panel & Verifier models:** show the recommended opposite-vendor pair (and multi-vendor `recommended.panel` if 2+ distinct opposite vendors are installed) plus top detected/catalog models from `trueground models --refresh --json` (for example: `codex:gpt-6.3-astra` reviewer + `claude` verifier, a multi-vendor panel `codex:gpt-6.3-astra,gemini:auto` with `--strategy all` or `rotate`, or `claude:opus` reviewer + `claude:sonnet` verifier if only Claude is installed). Note whether live web search is enabled (default `true`).
 

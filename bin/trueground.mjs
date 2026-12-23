@@ -5,6 +5,7 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import {
+  HOOK_CAPABLE_HOSTS,
   SUPPORTED_HOSTS,
   detectEnvironment,
   recommendCrossVendorPanel,
@@ -208,7 +209,7 @@ async function runInteractiveSetup(env, cliPath, flags) {
     const hostInput = await ask(`Host agent(s) (${SUPPORTED_HOSTS.join(",")})`, flags.host ? String(flags.host) : defaultHosts);
     const chosenHosts = parseHostsFlag(hostInput, env.recommended.hosts);
     const hostRec = recommendModels(env.providers, chosenHosts[0] || "claude");
-    const defaultMode = chosenHosts.includes("claude") ? "hooks+mcp" : "prompt+mcp";
+    const defaultMode = chosenHosts.some((h) => HOOK_CAPABLE_HOSTS.has(h)) ? "hooks+mcp" : "prompt+mcp";
     const mode = await ask("Integration mode (hooks+mcp, prompt+mcp, or mcp)", flags.mode || defaultMode);
     const revProvider = await ask(
       "Reviewer provider (codex, claude, gemini, opencode, copilot, cursor-agent, amp, cline, pi, openai-compatible)",
@@ -293,11 +294,12 @@ async function main() {
     }
     try {
       const explicitState = flags.state || process.env.TRUEGROUND_STATE || null;
+      const hookHost = flags.host ? parseHostsFlag(flags.host, [])[0] : null;
       const out =
         subcommand === "user-prompt"
-          ? handleUserPromptHook(payload, { stateDir: explicitState })
+          ? handleUserPromptHook(payload, { stateDir: explicitState, host: hookHost })
           : subcommand === "stop"
-            ? handleStopHook(payload, { stateDir: explicitState })
+            ? handleStopHook(payload, { stateDir: explicitState, host: hookHost })
             : {};
       if (out && Object.keys(out).length > 0) {
         process.stdout.write(`${JSON.stringify(out)}\n`);

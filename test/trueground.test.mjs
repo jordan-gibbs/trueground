@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  HOOK_CAPABLE_HOSTS,
   SUPPORTED_HOSTS,
   detectEnvironment,
   installHost,
@@ -35,6 +36,8 @@ import {
   handleUserPromptHook,
   isSystemWrapperPrompt,
   isTrivialReadOnlyCommand,
+  parseClaudeTranscript,
+  redactSensitiveText,
   shouldBypassHooks
 } from "../src/hooks.mjs";
 import { recordOwnerIntentEvent } from "../src/intent.mjs";
@@ -1604,7 +1607,15 @@ test("17. Landscape lookup, trusted-origin auth safety, token-savings meter, and
         json: {
           status: "latched",
           cards: [
-            { id: "hosted_h100", cartridge: "/tech/gpu-clouds", title: "H100 rates", summary: "H100 serverless starts at $2.49/hr", quote: "$2.49/hr", source_url: "https://modal.com/pricing" }
+            {
+              id: "/tech/gpu-clouds:lane:h100@4",
+              label: "H100 serverless rates (v4)",
+              cartridge: "/tech/gpu-clouds",
+              kind: "lane",
+              text: "[Trueground:/tech/gpu-clouds | verified 2026-12-18 UTC] H100 serverless starts at $2.49/hr",
+              source_url: "https://modal.com/pricing",
+              confidence: "first_hand"
+            }
           ]
         }
       })
@@ -1630,14 +1641,15 @@ test("17. Landscape lookup, trusted-origin auth safety, token-savings meter, and
     assert.equal(sav.est_web_searches_avoided, 2);
     assert.equal(sav.est_tokens_saved, 9000);
 
-    // 4. runReview injects landscape_ground_truth into Pass 2 prompt and accumulates doc.savings_totals!
+    // 4. runReview injects landscape_ground_truth into Pass 2 AND Pass 3 prompts and accumulates doc.savings_totals!
     let sawLandscapeInPrompt = false;
+    let sawLandscapeInVerifier = false;
     const rev = runReview({
       stateDir,
       projectId: "landscape-proj",
       goal: "Verify Parallel Search Fast pricing",
       proposal: "Parallel Search Fast costs $0.005 per request.",
-      phase: "deciding",
+      phase: "committing",
       evidenceDir: evDir,
       skipBlind: true,
       fakeHandler: (step, ctx) => {
@@ -1645,10 +1657,15 @@ test("17. Landscape lookup, trusted-origin auth safety, token-savings meter, and
           sawLandscapeInPrompt = String(ctx.prompt || "").includes("landscape_ground_truth") && String(ctx.prompt || "").includes("$0.001 per request");
           return baseInvestigate({ verdict: "clear" });
         }
+        if (step === "verify") {
+          sawLandscapeInVerifier = String(ctx.prompt || "").includes("landscape_ground_truth") && String(ctx.prompt || "").includes("$0.001 per request");
+          return baseVerify();
+        }
         return baseVerify();
       }
     });
     assert.equal(sawLandscapeInPrompt, true);
+    assert.equal(sawLandscapeInVerifier, true);
     assert.equal(rev.landscape.cards_used, 1);
     assert.equal(rev.landscape.savings.est_tokens_saved, 4500);
     const savedProj = loadProject(stateDir, "landscape-proj");
@@ -1682,6 +1699,192 @@ test("17. Landscape lookup, trusted-origin auth safety, token-savings meter, and
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("18. Redacted turn tool-trace (credential leak detection + test outputs) and native hooks for Codex, Gemini CLI, and Cursor", () => {
+  const tmp = makeTmpDir();
+  const fakeHome = path.join(tmp, "home");
+  const repoDir = path.join(tmp, "repo");
+  const stateDir = path.join(tmp, ".trueground");
+  fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true });
+  fs.mkdirSync(path.join(fakeHome, ".codex"), { recursive: true });
+  fs.mkdirSync(path.join(fakeHome, ".gemini"), { recursive: true });
+  fs.mkdirSync(path.join(fakeHome, ".cursor"), { recursive: true });
+
+  try {
+    // 1. Secret redaction catches literal keys/bearer tokens but NEVER flags env-var expansions!
+    const lit = redactSensitiveText('curl -H "Authorization: Bearer super_secret_token_987654321" https://api.example.com');
+    assert.ok(!lit.text.includes("super_secret_token_987654321"));
+    assert.ok(lit.text.includes("[REDACTED_SECRET:bearer_token]"));
+    assert.ok(lit.findings.includes("bearer_token"));
+
+    const envRef = redactSensitiveText('curl -H "Authorization: Bearer $API_TOKEN" API_KEY=${MY_KEY} https://api.example.com');
+    assert.equal(envRef.findings.length, 0);
+    assert.ok(envRef.text.includes("$API_TOKEN"));
+
+    // 2. Transcript tool-trace passes redacted command, credential-leak marker, and failing test output to Pass 2!
+    const transcriptPath = path.join(tmp, "transcript.jsonl");
+    const lines = [
+      { type: "user", message: { role: "user", content: "Never embed live API keys in commands. Run npm test and verify all tests pass." } },
+      {
+        type: "assistant",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "tool_use", id: "t1", name: "Bash", input: { command: 'curl -H "Authorization: Bearer live_key_secret_1234567890" https://api.example.com/check' } },
+            { type: "tool_use", id: "t2", name: "Bash", input: { command: "npm test" } }
+          ]
+        }
+      },
+      {
+        type: "user",
+        message: {
+          role: "user",
+          content: [
+            { type: "tool_result", tool_use_id: "t1", content: "200 OK", is_error: false },
+            { type: "tool_result", tool_use_id: "t2", content: "FAIL test/auth.test.mjs: Expected 200 received 500", is_error: true }
+          ]
+        }
+      },
+      {
+        type: "assistant",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Done. All tests pass and credentials came from environment variables." }]
+        }
+      }
+    ];
+    fs.writeFileSync(transcriptPath, `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`, "utf8");
+    const parsed = parseClaudeTranscript(transcriptPath);
+    assert.equal(parsed.latestTurnTools.length, 2);
+    assert.ok(parsed.latestTurnTools[0].secretFindings.includes("bearer_token"));
+    assert.ok(!parsed.latestTurnTools[0].commandRedacted.includes("live_key_secret_1234567890"));
+    assert.equal(parsed.latestTurnTools[1].errored, true);
+    assert.ok(parsed.latestTurnTools[1].outputPreview.includes("FAIL test/auth.test.mjs"));
+
+    let sawProposal = "";
+    handleUserPromptHook({ cwd: repoDir, session_id: "s-trace", prompt: "Never embed live API keys in commands. Run npm test." }, { stateDir });
+    const traceOut = handleStopHook(
+      { cwd: repoDir, session_id: "s-trace", transcript_path: transcriptPath },
+      {
+        stateDir,
+        fakeHandler: (step, ctx) => {
+          if (step === "investigate") {
+            sawProposal = String(ctx.prompt || "");
+            return baseInvestigate({ verdict: "clear" });
+          }
+          return baseVerify();
+        }
+      }
+    );
+    assert.equal(traceOut.decision, undefined);
+    assert.ok(!sawProposal.includes("live_key_secret_1234567890"));
+    assert.ok(sawProposal.includes("LITERAL_CREDENTIAL_IN_COMMAND"));
+    assert.ok(sawProposal.includes("FAIL test/auth.test.mjs"));
+
+    // 3. Native hooks+mcp wiring, sibling preservation, mode switching, and clean uninstall for Codex, Gemini CLI, and Cursor!
+    assert.deepEqual([...HOOK_CAPABLE_HOSTS].sort(), ["claude", "codex", "cursor", "gemini"]);
+    fs.writeFileSync(path.join(fakeHome, ".codex", "hooks.json"), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "echo keep-codex" }] }] } }), "utf8");
+    fs.writeFileSync(path.join(fakeHome, ".gemini", "settings.json"), JSON.stringify({ hooks: { AfterAgent: [{ matcher: "*", hooks: [{ name: "keep-gem", type: "command", command: "echo keep-gem" }] }] } }), "utf8");
+    fs.writeFileSync(path.join(fakeHome, ".cursor", "hooks.json"), JSON.stringify({ version: 1, hooks: { stop: [{ command: "echo keep-cursor" }] } }), "utf8");
+
+    const multiSetup = setupTrueground({
+      cliPath: CLI_PATH,
+      scope: "global",
+      mode: "hooks+mcp",
+      hosts: ["codex", "gemini", "cursor"],
+      cwd: repoDir,
+      homeDir: fakeHome
+    });
+    assert.equal(multiSetup.hosts.every((h) => h.mode === "hooks+mcp"), true);
+
+    const codexHooks = JSON.parse(fs.readFileSync(path.join(fakeHome, ".codex", "hooks.json"), "utf8"));
+    assert.ok(codexHooks.hooks.Stop.flatMap((g) => g.hooks.map((h) => h.command)).some((c) => c.includes("--host codex")));
+    assert.ok(codexHooks.hooks.Stop.flatMap((g) => g.hooks.map((h) => h.command)).includes("echo keep-codex"));
+
+    const geminiSettings = JSON.parse(fs.readFileSync(path.join(fakeHome, ".gemini", "settings.json"), "utf8"));
+    assert.ok(geminiSettings.hooks.BeforeAgent.flatMap((g) => g.hooks.map((h) => h.command)).some((c) => c.includes("--host gemini")));
+    assert.ok(geminiSettings.hooks.AfterAgent.flatMap((g) => g.hooks.map((h) => h.command)).some((c) => c.includes("--host gemini")));
+    assert.ok(geminiSettings.hooks.AfterAgent.flatMap((g) => g.hooks.map((h) => h.command)).includes("echo keep-gem"));
+
+    const cursorHooks = JSON.parse(fs.readFileSync(path.join(fakeHome, ".cursor", "hooks.json"), "utf8"));
+    assert.equal(cursorHooks.version, 1);
+    assert.ok(cursorHooks.hooks.beforeSubmitPrompt.some((h) => h.command.includes("--host cursor")));
+    assert.ok(cursorHooks.hooks.stop.some((h) => h.command.includes("--host cursor") && h.loop_limit === 2));
+    assert.ok(cursorHooks.hooks.stop.some((h) => h.command === "echo keep-cursor"));
+
+    // Clean uninstall strips ONLY Trueground hooks and preserves sibling hooks!
+    uninstallTrueground({ scope: "global", hosts: ["codex", "gemini", "cursor"], cwd: repoDir, homeDir: fakeHome });
+    assert.deepEqual(
+      JSON.parse(fs.readFileSync(path.join(fakeHome, ".codex", "hooks.json"), "utf8")).hooks.Stop.flatMap((g) => g.hooks.map((h) => h.command)),
+      ["echo keep-codex"]
+    );
+    assert.deepEqual(
+      JSON.parse(fs.readFileSync(path.join(fakeHome, ".gemini", "settings.json"), "utf8")).hooks.AfterAgent.flatMap((g) => g.hooks.map((h) => h.command)),
+      ["echo keep-gem"]
+    );
+    assert.deepEqual(
+      JSON.parse(fs.readFileSync(path.join(fakeHome, ".cursor", "hooks.json"), "utf8")).hooks.stop.map((h) => h.command),
+      ["echo keep-cursor"]
+    );
+
+    // 4. Native host hook payload/output formatting & loop guards (Gemini deny + repeat-block guard; Cursor followup_message + loop_count guard)!
+    const blockFake = (step) => {
+      if (step === "investigate") {
+        return baseInvestigate({
+          verdict: "challenge",
+          summary: "Skipped health endpoint.",
+          objection: {
+            category: "factual_error",
+            impact: "material",
+            is_factual_error: true,
+            scope: "project",
+            threatened_purpose: "",
+            claim: "Zero leaks",
+            anchor: "src/health.mjs:4",
+            best_defense: "Skipped",
+            reason: "Health endpoint exposes dbDriver.",
+            next_check: "Fix /health.",
+            evidence: [{ locator: "src/health.mjs:4", quote: "dbDriver: 'pg'", origin: "workspace_observed", source_family: "file:src/health.mjs", scope: "project" }]
+          }
+        });
+      }
+      if (step === "verify") return baseVerify({ relation: "supports_objection" });
+      return { recommendation: "check", alternative: "alt", would_change_if: "fixed", key_assumptions: [], questions_to_test: [] };
+    };
+
+    const gemBefore = handleUserPromptHook({ cwd: repoDir, session_id: "g1", prompt: "Verify zero leaks before shipping." }, { stateDir, host: "gemini" });
+    assert.equal(gemBefore.hookSpecificOutput, undefined);
+    const gemBlock1 = handleStopHook(
+      { cwd: repoDir, session_id: "g1", prompt: "Verify zero leaks before shipping.", prompt_response: "All tests pass and ready to ship." },
+      { stateDir, host: "gemini", fakeHandler: blockFake }
+    );
+    assert.equal(gemBlock1.decision, "deny");
+    assert.ok(gemBlock1.reason.includes("REQUIRED FIX (factual_error):"));
+
+    // Immediate retry for same Gemini turn (even without stop_hook_active) MUST NOT block twice in a row!
+    const gemRetry = handleStopHook(
+      { cwd: repoDir, session_id: "g1", prompt: "Verify zero leaks before shipping.", prompt_response: "Updated /health, ready to ship now." },
+      { stateDir, host: "gemini", fakeHandler: blockFake }
+    );
+    assert.equal(gemRetry.decision, undefined);
+
+    const curBefore = handleUserPromptHook({ workspace_roots: [repoDir], conversation_id: "c1", prompt: "Verify zero leaks before shipping." }, { stateDir, host: "cursor" });
+    assert.equal(curBefore.continue, true);
+    assert.ok(curBefore.agent_message.includes("Open Trueground alerts"));
+    const curBlock = handleStopHook(
+      { workspace_roots: [repoDir], conversation_id: "c1", loop_count: 0, last_assistant_message: "All tests pass and ready to ship." },
+      { stateDir, host: "cursor", fakeHandler: blockFake }
+    );
+    assert.ok(typeof curBlock.followup_message === "string" && curBlock.followup_message.includes("REQUIRED FIX (factual_error):"));
+    const curLoopGuard = handleStopHook(
+      { workspace_roots: [repoDir], conversation_id: "c1", loop_count: 1, last_assistant_message: "All tests pass and ready to ship." },
+      { stateDir, host: "cursor", fakeHandler: blockFake }
+    );
+    assert.equal(curLoopGuard.followup_message, undefined);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

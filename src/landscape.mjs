@@ -91,22 +91,23 @@ function normalizeHostedCard(c) {
   const firstSource = Array.isArray(c.sources)
     ? c.sources.find((s) => s && (s.quote || s.url)) || c.sources[0] || null
     : null;
-  const fact = String(c.canonical_fact || c.summary || c.rendered || c.title || "").trim();
+  const fact = String(c.canonical_fact || c.text || c.summary || c.rendered || c.title || c.label || "").trim();
   if (!fact) return null;
+  const dateMatch = fact.match(/\bverified\s+(\d{4}-\d{2}-\d{2})\b/i);
   return {
     id: String(c.id || c.card_id || ""),
     domain: String(c.cartridge || c.leaf_path || c.domain || "hosted"),
-    subject: String(c.subject || c.category || ""),
-    title: String(c.title || ""),
+    subject: String(c.subject || c.label || c.category || c.kind || ""),
+    title: String(c.title || c.label || ""),
     canonical_fact: fact,
-    quote: String(c.quote || firstSource?.quote || ""),
+    quote: String(c.quote || firstSource?.quote || (c.text ? fact.slice(0, 240) : "")),
     source_url: String(c.source_url || firstSource?.url || ""),
-    observed_date: c.observed_date || c.last_verified || firstSource?.verified_at || c.event_date || null,
+    observed_date: c.observed_date || c.last_verified || firstSource?.verified_at || c.event_date || (dateMatch ? dateMatch[1] : null),
     source: "hosted_landscape"
   };
 }
 
-function callHostedLandscapeSync({ apiUrl, apiKeyEnv, prompt, scopeHints = [], timeoutMs = 2200 }) {
+function callHostedLandscapeSync({ apiUrl, apiKeyEnv, prompt, scopeHints = [], timeoutMs = 2200, env = process.env }) {
   const url = `${apiUrl}/v1/hook`;
   const helper = `
     const cfg = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
@@ -146,7 +147,7 @@ function callHostedLandscapeSync({ apiUrl, apiKeyEnv, prompt, scopeHints = [], t
     encoding: "utf8",
     timeout: timeoutMs + 1500,
     windowsHide: true,
-    env: { ...process.env }
+    env: { ...env }
   });
   if (res.error || !res.stdout) return { status: 0, error: res.error?.message || "spawn_failed" };
   try {
@@ -229,7 +230,7 @@ export function lookupLandscapeEvidence({
       const effTimeout = Number(timeoutMs || lcfg.timeout_ms || 2200);
       const hostedRes = typeof transport === "function"
         ? transport({ apiUrl: ep.apiUrl, apiKeyEnv: ep.apiKeyEnv, prompt: cleanQuery.slice(0, 1200), scopeHints, timeoutMs: effTimeout })
-        : callHostedLandscapeSync({ apiUrl: ep.apiUrl, apiKeyEnv: ep.apiKeyEnv, prompt: cleanQuery.slice(0, 1200), scopeHints, timeoutMs: effTimeout });
+        : callHostedLandscapeSync({ apiUrl: ep.apiUrl, apiKeyEnv: ep.apiKeyEnv, prompt: cleanQuery.slice(0, 1200), scopeHints, timeoutMs: effTimeout, env });
       if (hostedRes && hostedRes.status === 200 && hostedRes.json) {
         const rawCards = Array.isArray(hostedRes.json.cards) ? hostedRes.json.cards : [];
         for (const rc of rawCards) {

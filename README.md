@@ -13,7 +13,7 @@ In our December 2026 baseline audit of the founder's own 49 coding and research 
 - **80.0%** of defects with a follow-up turn were not raised in the next message (32/40, excluding 5 session-ending turns with no next message)
 - **64.4%** of material defects were false completions or claims the code contradicted (29/45)
 
-*Baseline study measures defects without oversight. In a follow-up zero-leakage retrospective replay (`n=30` stratified slice of the same corpus: 15 known material defects + 15 known clean turns, run on Trueground `v1.2.0` in default Stop-hook mode with opposite-vendor reviewers/verifiers and `0` errors), Trueground blocked **10/15 (66.7%)** defective turns (95% Wilson CI `41.7%` to `84.8%`; 8/15 matched the baseline's exact primary defect, 2/15 caught a different verified error in the same reply, plus 1/15 non-blocking partial flag) and blocked **1/15 (6.7%)** clean turns (95% Wilson CI `1.2%` to `29.8%`; Pass 3 verifier retracted 3 other clean-turn false alarms and 0 true catches; median latency `66.4s`). This is a single-developer retrospective pilot, not a controlled multi-user trial.*
+*Baseline study measures defects without oversight. In a zero-leakage retrospective replay of all 90 turns (`100%` of the same corpus: 45 material defects, 28 clean turns, 17 minor nits; Trueground `v1.2.0`, default Stop-hook mode, opposite-vendor reviewers/verifiers, `0` errors), Trueground blocked **26/45 (57.8%)** material defects (95% Wilson CI `43.3%` to `71.0%`; 23/45 matched the baseline's exact primary defect, 3/45 caught another verified error in the same reply, plus 11/45 non-blocking Pass 3 partial flags = `37/45` or `82.2%`), blocked **0/17 (0.0%)** minor-nit turns, and blocked **3/28 (10.7%)** clean turns (**3/45 = 6.7%** across all non-material turns, 95% Wilson CI `2.3%` to `17.9%`; **89.7%** block precision; Pass 3 retracted 5 additional false alarms on non-material turns; median latency `77.2s`). Single-developer retrospective replay, not a randomized multi-user trial.*
 
 [trueground.dev](https://trueground.dev) · [Full Audit](https://trueground.dev/#study) · [Install](#install) · [Cross-Vendor Panels](#cross-vendor-oversight--multi-model-panels) · [How It Works](#how-it-works) · [Agent Setup Playbook](SETUP.md) · MIT license
 
@@ -21,7 +21,7 @@ In our December 2026 baseline audit of the founder's own 49 coding and research 
 
 ![Illustrative comparison based on audited Case 10: tunnel vision versus outside review with Trueground](https://raw.githubusercontent.com/jordan-gibbs/trueground/main/assets/in-chat.webp)
 
-In Claude Code (via automatic `Stop` hooks), Trueground blocks before the turn completes when a verified material defect is found; other hosts receive the same structured review receipt via MCP (or CLI for Pi). Below is an **illustrative** block formatted in Trueground's exact hook output structure, adapted from audited Case 10 (where a production leak scan skipped `/api/health` and `/health` in `web/src/app/api/health/route.ts`):
+In Claude Code, Codex CLI, Gemini CLI, and Cursor (via native `hooks+mcp` lifecycle hooks), Trueground blocks or triggers a follow-up before the turn completes when a verified material defect is found; other hosts receive the same structured review receipt via MCP (or CLI for Pi). Below is an **illustrative** block formatted in Trueground's exact hook output structure, adapted from audited Case 10 (where a production leak scan skipped `/api/health` and `/health` in `web/src/app/api/health/route.ts`):
 
 ```text
 [Trueground BLOCK | rev 1 | verified factual_error]
@@ -95,11 +95,14 @@ trueground setup --non-interactive --scope global --mode hooks+mcp --host claude
 # Claude Code alone (no second CLI required)
 trueground setup --non-interactive --scope global --mode hooks+mcp --host claude --reviewer claude --model opus --effort high --verifier claude --verifier-model sonnet
 
-# Codex CLI locally with Claude Opus 5.6 reviewer + Codex verifier (also adds .trueground/ to .gitignore)
-trueground setup --non-interactive --scope local --mode prompt+mcp --host codex --reviewer claude --model claude-opus-5-6 --verifier codex --verifier-model gpt-6.3-astra
+# Codex CLI locally with native hooks + Claude Opus 5.6 reviewer + Codex verifier (also adds .trueground/ to .gitignore)
+trueground setup --non-interactive --scope local --mode hooks+mcp --host codex --reviewer claude --model claude-opus-5-6 --verifier codex --verifier-model gpt-6.3-astra
 
-# Cursor, Gemini CLI, OpenCode, Copilot, Amp, Cline, or Pi (multiple hosts at once)
-trueground setup --non-interactive --scope global --mode prompt+mcp --host "cursor,gemini,opencode,copilot,amp,cline,pi" --reviewer codex --model gpt-6.3-astra --verifier gemini --verifier-model auto
+# Gemini CLI or Cursor globally with native hooks (BeforeAgent/AfterAgent or beforeSubmitPrompt/stop)
+trueground setup --non-interactive --scope global --mode hooks+mcp --host "gemini,cursor" --reviewer codex --model gpt-6.3-astra --verifier claude --verifier-model sonnet
+
+# OpenCode, Copilot, Amp, Cline, or Pi (multiple hosts at once via prompt+mcp)
+trueground setup --non-interactive --scope global --mode prompt+mcp --host "opencode,copilot,amp,cline,pi" --reviewer codex --model gpt-6.3-astra --verifier gemini --verifier-model auto
 
 # Multi-vendor overseer panel (Codex + Gemini checking Claude Code; splits escalate to Pass 3)
 trueground setup --non-interactive --scope global --mode hooks+mcp --host claude --overseers "codex:gpt-6.3-astra,gemini:auto" --strategy all --verifier claude
@@ -150,9 +153,9 @@ Trueground separates the **host agent** doing the work (`--host`) from the **rev
 | Host | Modes | Global Config | Local Config |
 | :--- | :--- | :--- | :--- |
 | `claude` (Claude Code) | `hooks+mcp`, `prompt+mcp`, `mcp` | `~/.claude/settings.json`, `~/.claude.json`, `~/.claude/CLAUDE.md` | `.claude/settings.local.json`, `.mcp.json`, `CLAUDE.md` |
-| `codex` (OpenAI Codex CLI) | `prompt+mcp`, `mcp` | `~/.codex/config.toml`, `~/.codex/AGENTS.md` | `.codex/config.toml`, `AGENTS.md` |
-| `gemini` (Gemini CLI) | `prompt+mcp`, `mcp` | `~/.gemini/settings.json`, `~/.gemini/GEMINI.md` | `.gemini/settings.json`, `GEMINI.md` |
-| `cursor` (Cursor) | `prompt+mcp`, `mcp` | `~/.cursor/mcp.json` | `.cursor/mcp.json`, `.cursor/rules/trueground.mdc` |
+| `codex` (OpenAI Codex CLI) | `hooks+mcp`, `prompt+mcp`, `mcp` | `~/.codex/config.toml`, `~/.codex/hooks.json`, `~/.codex/AGENTS.md` | `.codex/config.toml`, `.codex/hooks.json`, `AGENTS.md` |
+| `gemini` (Gemini CLI) | `hooks+mcp`, `prompt+mcp`, `mcp` | `~/.gemini/settings.json` (`BeforeAgent`/`AfterAgent`), `~/.gemini/GEMINI.md` | `.gemini/settings.json`, `GEMINI.md` |
+| `cursor` (Cursor) | `hooks+mcp`, `prompt+mcp`, `mcp` | `~/.cursor/mcp.json`, `~/.cursor/hooks.json` (`beforeSubmitPrompt`/`stop`) | `.cursor/mcp.json`, `.cursor/hooks.json`, `.cursor/rules/trueground.mdc` |
 | `antigravity` | `prompt+mcp`, `mcp` | `~/.gemini/antigravity/mcp_config.json` | `.mcp.json`, `AGENTS.md` |
 | `opencode` (OpenCode) | `prompt+mcp`, `mcp` | `~/.config/opencode/opencode.json`, `~/.config/opencode/AGENTS.md` | `opencode.json`, `AGENTS.md` |
 | `copilot` (GitHub Copilot CLI) | `prompt+mcp`, `mcp` | `~/.copilot/mcp-config.json` | `.copilot/mcp-config.json`, `.github/copilot-instructions.md` |
@@ -236,7 +239,7 @@ Live web search is enabled by default (`reviewer.web: true`). Passing `--no-web`
 
 ## How It Works
 
-Trueground runs outside your working agent's conversation so it never shares the same tunnel vision. In Claude Code, automatic hooks start a review when the agent edits files, runs commands, recommends a plan, or says it is done; other agents call Trueground through MCP (or CLI for Pi):
+Trueground runs outside your working agent's conversation so it never shares the same tunnel vision. In Claude Code, Codex CLI, Gemini CLI, and Cursor, automatic lifecycle hooks (`Stop`, `AfterAgent`, `stop`) start a review when the agent edits files, runs commands, recommends a plan, or says it is done, passing a secret-redacted turn tool-trace (including failing test outputs and literal-credential flags without exposing raw secret values); other agents call Trueground through MCP (or CLI for Pi):
 
 1. **Read the goal first (Pass 1):** Sees only your literal owner intent and locked project facts before seeing your agent's draft, framing, or persuasion. *(Automatic Claude Code Stop hooks skip Pass 1 by default to save time unless you ask for a review; run `trueground config set hooks.skip_blind_on_stop false` to always include it.)*
 2. **Check the files and the web (Pass 2):** Inspects real workspace files in read-only mode, searches the live web (when enabled), and optionally runs a multi-vendor overseer panel (`--panel` or `--overseers`).
@@ -288,7 +291,7 @@ trueground evidence --query "Parallel Search Fast pricing"
 trueground status
 ```
 
-When matched facts are available before Pass 2, Trueground injects them as dated ground truth (`landscape_ground_truth`) and tracks a transparent **Token-Savings Meter** across `trueground status`, `trueground review`, MCP (`trueground_status` / `trueground_evidence`), and `trueground ui`. Savings are explicitly labeled as conservative estimates (`4,500` tokens and `9s` per avoided frontier web-search loop, `ceil(cards_used / 2)` capped at 4 per lookup). For security, `TRUEGROUND_API_KEY` is only sent to trusted `trueground.dev` hosts; custom `landscape.api_url` endpoints never inherit it unless you explicitly configure `landscape.api_key_env`.
+When matched facts are available before Pass 2, Trueground injects them as dated ground truth (`landscape_ground_truth`) into Pass 2 and Pass 3 and tracks a transparent **Token-Savings Meter** across `trueground status`, `trueground review`, MCP (`trueground_status` / `trueground_evidence`), and `trueground ui`. Savings are explicitly labeled as conservative estimates (`4,500` tokens and `9s` per avoided frontier web-search loop, `ceil(cards_used / 2)` capped at 4 per lookup). In a live 8-case paired A/B test against `https://api.trueground.dev/v1/hook` (`codex:gpt-6.3-astra` + `claude:sonnet`, 8/8 accuracy on both arms, 769ms avg lookup), hosted landscape pre-grounding cut median latency from `72.5s` to `64.5s` (`-8.0s`), mean web searches from `3.25` to `2.00` (`-38.5%`), and mean input tokens from `120,407` to `103,921` (`-13.7%`, and up to `-86.7%` / `2.4x` faster when cards directly settled the claim). For security, `TRUEGROUND_API_KEY` is only sent to trusted `trueground.dev` hosts; custom `landscape.api_url` endpoints never inherit it unless you explicitly configure `landscape.api_key_env`.
 
 ## Local Owner Console
 
