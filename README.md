@@ -37,7 +37,7 @@ Trueground runs a **separate, read-only model (or multi-vendor panel) outside th
 
 ![Claude Code switches to GPT-6.2 Sol after a Trueground MCP review](https://raw.githubusercontent.com/jordan-gibbs/trueground/main/assets/in-chat.webp)
 
-Trueground checks your agent’s work against your goal, local files and live sources. Clean turns pass silently.
+Trueground checks your agent’s work against your goal, local files and live sources. It stays silent when it finds no material issue.
 
 - **Automatic hooks** in Claude Code, Codex CLI, Gemini CLI, Cursor, and Antigravity can block a turn with cited evidence.
 - **MCP or CLI** gives other agents the same review through `trueground_review` or `trueground review`.
