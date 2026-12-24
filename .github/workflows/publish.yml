@@ -20,6 +20,4 @@ jobs:
       - name: Run test suite
         run: npm test
       - name: Publish package with npm Trusted Publishing (OIDC)
-        run: |
-          npm --version
-          npm publish --provenance --access public --loglevel verbose
+        run: npm publish --provenance --access public
