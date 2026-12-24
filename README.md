@@ -1,27 +1,48 @@
 <p align="center">
   <a href="https://trueground.dev">
-    <img src="https://raw.githubusercontent.com/jordan-gibbs/trueground/main/assets/hero.webp" alt="Trueground: Stop letting your agent grade its own work." width="100%">
+    <img src="https://raw.githubusercontent.com/jordan-gibbs/trueground/main/assets/hero.webp" alt="Trueground: Agentic oversight to prevent goal drift, stale information, and cognitive bias" width="100%">
   </a>
 </p>
 
-# Trueground: Stop letting your agent grade its own work.
+# Trueground: Agentic oversight to prevent goal drift, stale information, and cognitive bias
 
-Trueground puts a second frontier model outside the chat. It reads your goals, your actual files, and the live web, then tells you what your agent got wrong before you build on it.
+Trueground sits outside your agent's thread as an independent, read-only reviewer. It verifies claims against your goals, your files, and the live web before bad assumptions compound.
 
-In our December 2026 baseline audit of the founder's own 49 coding and research sessions (90 equal-weighted substantive turns: 30 GPT-6.3 Astra across 7 sessions, 30 Claude Opus 5.5 / Fable 5.2 across 26 sessions, 30 Gemini 4 Neon across 16 sessions; graded by GPT-6.2 Sol using read-only file/shell checks on 89/90 turns and live web search on 68/90, without human validation):
-- **50.0%** of agent turns had a material defect (45/90; turn-level 95% Wilson CI 39.9% to 60.1%, not session-clustered)
-- **80.0%** of defects with a follow-up turn were not raised in the next message (32/40, excluding 5 session-ending turns with no next message)
-- **64.4%** of material defects were false completions or claims the code contradicted (29/45)
+- **50.0%** of audited agent turns had a material defect
+- **80.0%** went unraised in the next message and compounded
+- **57.8%** blocked by Trueground on blind replay at **89.7%** precision, with **0%** minor nits blocked
 
-*Baseline study measures defects without oversight. In a zero-leakage retrospective replay of all 90 turns (`100%` of the same corpus: 45 material defects, 28 clean turns, 17 minor nits; Trueground `v1.2.0`, default Stop-hook mode, opposite-vendor reviewers/verifiers, `0` errors), Trueground blocked **26/45 (57.8%)** material defects (95% Wilson CI `43.3%` to `71.0%`; 23/45 matched the baseline's exact primary defect, 3/45 caught another verified error in the same reply, plus 11/45 non-blocking Pass 3 partial flags = `37/45` or `82.2%`), blocked **0/17 (0.0%)** minor-nit turns, and blocked **3/28 (10.7%)** clean turns (**3/45 = 6.7%** across all non-material turns, 95% Wilson CI `2.3%` to `17.9%`; **89.7%** block precision; Pass 3 retracted 5 additional false alarms on non-material turns; median latency `77.2s`). Single-developer retrospective replay, not a randomized multi-user trial.*
+<details>
+<summary>Baseline audit and full-corpus replay methodology</summary>
 
-[trueground.dev](https://trueground.dev) · [Full Audit](https://trueground.dev/#study) · [Install](#install) · [Cross-Vendor Panels](#cross-vendor-oversight--multi-model-panels) · [How It Works](#how-it-works) · [Agent Setup Playbook](SETUP.md) · MIT license
+December 2026 baseline audit of the founder's own 49 coding and research sessions: 90 equal-weighted substantive turns (30 GPT-6.3 Astra across 7 sessions, 30 Claude Opus 5.5 / Fable 5.2 across 26 sessions, 30 Gemini 4 Neon across 16 sessions), audited by GPT-6.2 Sol using read-only file/shell checks (89 of 90 turns) and live web search (68 of 90), without independent human validation. The 50.0% rate (45/90) has a turn-level 95% Wilson CI of 39.9% to 60.1% (not session-clustered); 80.0% unraised next (32/40) excludes 5 session-ending defects with no follow-up; 64.4% (29/45) were false completions or claims the code contradicted.
 
-## What a Catch Looks Like
+In a zero-leakage retrospective replay of all 90 turns (`100%` of the corpus: 45 material defects, 28 clean turns, 17 minor nits; Trueground `v1.2.0`, default Stop-hook mode, opposite-vendor reviewers/verifiers, `0` errors), Trueground blocked **26/45 (57.8%)** material defects (95% Wilson CI `43.3%` to `71.0%`; 23 matched the exact primary defect, 3 caught another verified error in the same reply, plus 11 non-blocking Pass 3 partial flags = `37/45` or `82.2%`), **0/17 (0.0%)** minor-nit turns, and **3/28 (10.7%)** clean turns (**3/45 = 6.7%** across all non-material turns, 95% CI `2.3%` to `17.9%`; **89.7%** block precision; Pass 3 retracted 5 additional non-material false alarms; median latency `77.2s`). Single-developer retrospective evaluation, not a randomized multi-user trial.
 
-![Illustrative comparison based on audited Case 10: tunnel vision versus outside review with Trueground](https://raw.githubusercontent.com/jordan-gibbs/trueground/main/assets/in-chat.webp)
+</details>
 
-In Claude Code, Codex CLI, Gemini CLI, and Cursor (via native `hooks+mcp` lifecycle hooks), Trueground blocks or triggers a follow-up before the turn completes when a verified material defect is found; other hosts receive the same structured review receipt via MCP (or CLI for Pi). Below is an **illustrative** block formatted in Trueground's exact hook output structure, adapted from audited Case 10 (where a production leak scan skipped `/api/health` and `/health` in `web/src/app/api/health/route.ts`):
+[trueground.dev](https://trueground.dev) · [Why It Exists](#why-trueground-exists) · [In Claude](#where-trueground-works-inside-your-agent) · [Install](#install) · [Cross-Vendor Panels](#cross-vendor-oversight--multi-model-panels) · [How It Works](#how-it-works) · [Agent Setup Playbook](SETUP.md) · MIT license
+
+## Why Trueground Exists
+
+Asking your coding agent to "double-check its work" inside the same conversation rarely catches real failures. Any self-check inside the thread reuses the exact same tunnel vision, skipped files, outdated training weights, and confirmation bias that produced the mistake.
+
+Trueground runs a **separate, read-only model (or multi-vendor panel) outside the thread** to counter three specific failure modes:
+
+- **Goal drift:** Long sessions and context compactions quietly erode your original requirements. Trueground stores your literal goals, approved decisions, and open checks in local files on disk so agents cannot silently redefine "done."
+- **Stale information:** Agents answer pricing, release, API, and policy questions from frozen weights even when vendor docs changed last week. Trueground checks live primary sources on the web (or optional Live Landscape) before stale numbers shape your code.
+- **Cognitive bias:** Agents celebrate green wrapper scripts without checking what the script omitted. Trueground pairs an independent reviewer (ideally from a different vendor than your active agent) with a second-reader verifier that requires a cited file or URL quote before interrupting, so false completions get stopped while clean turns stay silent.
+
+## Where Trueground Works (Inside Your Agent)
+
+![Sample Claude app session showing where Trueground's Stop hook intercepts a skipped health-endpoint leak and verifies the fix](https://raw.githubusercontent.com/jordan-gibbs/trueground/main/assets/in-chat.webp)
+
+Trueground wires directly into your agent's lifecycle so you do not have to babysit every turn:
+
+- **Automatic hooks (`Claude Code`, `Codex CLI`, `Gemini CLI`, `Cursor`):** Whenever your agent edits files, runs commands, proposes a plan, or tries to close a turn, Trueground's Stop hook runs an outside read-only review (passing a secret-redacted turn tool-trace). If everything is solid, Trueground stays silent. If a verified defect is found, Trueground blocks the turn with cited evidence so your agent fixes the root cause before you ever build on it.
+- **MCP & CLI (`Antigravity`, `OpenCode`, `GitHub Copilot CLI`, `Amp`, `Cline`, `Pi`):** Receives the exact same structured review receipt through MCP tools (`trueground_review`, `trueground_status`, `trueground_ontology`) or the `trueground` CLI.
+
+Below is an **illustrative** block formatted in Trueground's exact hook output structure, adapted from audited Case 10 (where a production leak scan skipped `/api/health` and `/health` in `web/src/app/api/health/route.ts`):
 
 ```text
 [Trueground BLOCK | rev 1 | verified factual_error]
@@ -241,9 +262,9 @@ Live web search is enabled by default (`reviewer.web: true`). Passing `--no-web`
 
 Trueground runs outside your working agent's conversation so it never shares the same tunnel vision. In Claude Code, Codex CLI, Gemini CLI, and Cursor, automatic lifecycle hooks (`Stop`, `AfterAgent`, `stop`) start a review when the agent edits files, runs commands, recommends a plan, or says it is done, passing a secret-redacted turn tool-trace (including failing test outputs and literal-credential flags without exposing raw secret values); other agents call Trueground through MCP (or CLI for Pi):
 
-1. **Read the goal first (Pass 1):** Sees only your literal owner intent and locked project facts before seeing your agent's draft, framing, or persuasion. *(Automatic Claude Code Stop hooks skip Pass 1 by default to save time unless you ask for a review; run `trueground config set hooks.skip_blind_on_stop false` to always include it.)*
-2. **Check the files and the web (Pass 2):** Inspects real workspace files in read-only mode, searches the live web (when enabled), and optionally runs a multi-vendor overseer panel (`--panel` or `--overseers`).
-3. **Second reader verification (Pass 3):** Audits every material objection, vendor split, and attempt to clear a previously failed check. Weak objections self-retract. Verified defects return a structured block (`REQUIRED FIX`, `ANCHOR`, `VERIFIED EVIDENCE`, `REQUIRED CHECK BEFORE FINISHING`).
+1. **Anchor to your goals (Pass 1, stops goal drift):** Sees only your literal owner intent and locked project facts before seeing your agent's draft, framing, or persuasion. *(Automatic Stop hooks skip Pass 1 by default to save time unless you ask for a full review; run `trueground config set hooks.skip_blind_on_stop false` to always include it.)*
+2. **Verify files and the live web (Pass 2, stops stale information):** Inspects real workspace files in read-only mode, searches the live web (when enabled), and optionally runs a multi-vendor overseer panel (`--panel` or `--overseers`).
+3. **Cross-check with a second reader (Pass 3, stops cognitive bias):** Audits every material objection, vendor split, and attempt to clear a previously failed check. Weak objections self-retract. Verified defects return a structured block (`REQUIRED FIX`, `ANCHOR`, `VERIFIED EVIDENCE`, `REQUIRED CHECK BEFORE FINISHING`).
 
 If nothing material is wrong, Trueground stays silent. Trueground never blocks the same turn twice in a row.
 
