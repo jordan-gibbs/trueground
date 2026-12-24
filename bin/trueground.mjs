@@ -51,7 +51,7 @@ import { startUiServer } from "../ui/server.mjs";
 const BOOL_FLAGS = new Set([
   "json", "web", "no-web", "live", "skip-blind", "skip-verifier", "no-verifier",
   "require-clear", "no-toast", "non-interactive", "clean-legacy", "smoke",
-  "allow-agent-model-override", "no-agent-model-override", "refresh", "all", "panel", "help", "h"
+  "allow-agent-model-override", "no-agent-model-override", "refresh", "all", "panel", "help", "h", "version", "v", "V"
 ]);
 const REPEAT_FLAGS = new Set([
   "constraint", "premise", "alternative", "match", "scope-match", "exclude", "query", "exempt", "host", "overseer", "overseers"
@@ -149,7 +149,11 @@ function printHelp() {
     "  evidence    Search local evidence snapshots and optional opt-in hosted landscape",
     "  ui          Launch localhost Owner Console (default port 4318)",
     "  mcp         Start JSON-RPC 2.0 stdio MCP server",
-    "  hook        Internal hook runner: hook user-prompt | hook stop"
+    "  hook        Internal hook runner: hook user-prompt | hook stop",
+    "",
+    "Options:",
+    "  -v, --version  Print installed Trueground version",
+    "  -h, --help     Show this help message"
   ].join("\n"));
 }
 
@@ -273,6 +277,15 @@ async function runInteractiveSetup(env, cliPath, flags) {
 
 async function main() {
   const { command, subcommand, positionals, flags } = parseCliArgs(process.argv.slice(2));
+  if (command === "version" || flags.version || flags.v || flags.V) {
+    const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    if (flags.json) {
+      console.log(JSON.stringify({ name: pkg.name, version: pkg.version }, null, 2));
+    } else {
+      console.log(pkg.version);
+    }
+    return;
+  }
   if (command === "help" || flags.help || flags.h) {
     printHelp();
     return;

@@ -263,6 +263,8 @@ Trueground runs outside your working agent's conversation so it never shares the
 
 If nothing material is wrong, Trueground stays silent. Trueground never blocks the same turn twice in a row.
 
+**Overhead & gating:** Trivial turns (simple reads, typo fixes, formatting) are skipped automatically, and Stop hooks skip Pass 1 by default. When a substantive edit, recommendation, or completion claim triggers a full Pass 2 + Pass 3 verification with live web checks, expect roughly 45 to 75 seconds and your own reviewer/verifier model tokens (or run with `--no-verifier` for faster single-pass checks, or enable optional landscape lookup to cut web-search loops).
+
 ## Epistemic Memory Across Compactions
 
 State is stored locally (`~/.trueground/` globally, automatically isolated per repository by workspace-derived project ID, or `./.trueground/` per repo with `.trueground/` automatically added to `.gitignore` in git repos) and survives context compaction:

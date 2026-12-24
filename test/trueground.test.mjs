@@ -1885,6 +1885,14 @@ test("18. Redacted turn tool-trace (credential leak detection + test outputs) an
       { stateDir, host: "cursor", fakeHandler: blockFake }
     );
     assert.equal(curLoopGuard.followup_message, undefined);
+
+    // 4. CLI --version / -v prints package.json version cleanly instead of failing flag parsing
+    const pkgVersion = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+    for (const arg of ["--version", "-v", "version"]) {
+      const verRes = spawnSync(process.execPath, [CLI_PATH, arg], { encoding: "utf8" });
+      assert.equal(verRes.status, 0, `${arg} failed: ${verRes.stderr}`);
+      assert.equal(verRes.stdout.trim(), pkgVersion);
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

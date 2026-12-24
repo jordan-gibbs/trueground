@@ -21,6 +21,7 @@ jobs:
         run: npm test
       - name: Verify CLI commands
         run: |
+          node bin/trueground.mjs --version
           node bin/trueground.mjs --help
           node bin/trueground.mjs detect --json
           node bin/trueground.mjs models --all --json
