@@ -22,4 +22,4 @@ jobs:
       - name: Publish package with npm Trusted Publishing (OIDC)
         run: |
           npm --version
-          npm publish --provenance --access public
+          npm publish --provenance --access public --loglevel verbose
