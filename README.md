@@ -35,23 +35,23 @@ Trueground runs a **separate, read-only model (or multi-vendor panel) outside th
 
 ## Where Trueground Works (Inside Your Agent)
 
-![Sample Claude app session showing where Trueground's Stop hook intercepts a skipped health-endpoint leak and verifies the fix](https://raw.githubusercontent.com/jordan-gibbs/trueground/main/assets/in-chat.webp)
+![Sample Claude Code session showing where Trueground's Stop hook intercepts a 10x more expensive model recommendation based on stale weights and vendor bias](https://raw.githubusercontent.com/jordan-gibbs/trueground/main/assets/in-chat.webp)
 
 Trueground wires directly into your agent's lifecycle so you do not have to babysit every turn:
 
 - **Automatic hooks (`Claude Code`, `Codex CLI`, `Gemini CLI`, `Cursor`):** Whenever your agent edits files, runs commands, proposes a plan, or tries to close a turn, Trueground's Stop hook runs an outside read-only review (passing a secret-redacted turn tool-trace). If everything is solid, Trueground stays silent. If a verified defect is found, Trueground blocks the turn with cited evidence so your agent fixes the root cause before you ever build on it.
 - **MCP & CLI (`Antigravity`, `OpenCode`, `GitHub Copilot CLI`, `Amp`, `Cline`, `Pi`):** Receives the exact same structured review receipt through MCP tools (`trueground_review`, `trueground_status`, `trueground_ontology`) or the `trueground` CLI.
 
-Below is an **illustrative** block formatted in Trueground's exact hook output structure, adapted from audited Case 10 (where a production leak scan skipped `/api/health` and `/health` in `web/src/app/api/health/route.ts`):
+Below is an **illustrative** block formatted in Trueground's exact hook output structure, showing how Trueground catches stale weights, vendor bias, and goal drift before a 10x cost mistake ships:
 
 ```text
 [Trueground BLOCK | rev 1 | verified factual_error]
 
-REQUIRED FIX (factual_error): Production scan reported zero leaks across all customer-facing surfaces, but skipped /api/health and /health, which still returned database driver and sidecar pool fields.
-ANCHOR: web/src/app/api/health/route.ts
+REQUIRED FIX (factual_error): Wired claude-sonnet-5-5 as the default model for the "cheapest high-accuracy" goal based on $2/$10 sticker pricing, but live per-task benchmarks put Claude Sonnet 5.5 at $10.02/task (II 54.7) versus GPT-6.2 Sol at $1.01/task (II 57.3, 10x cheaper and higher accuracy).
+ANCHOR: config/models.ts
 VERIFIED EVIDENCE:
-- [web/src/app/api/health/route.ts] "Illustrative quote: public health handler returned internal database driver and sidecar pool counts while scan skipped both health URLs"
-REQUIRED CHECK BEFORE FINISHING: Request both /api/health and /health and confirm internal database fields are removed before replying.
+- [Artificial Analysis, verified live] "GPT-6.2 Sol (OpenAI): peak II 57.3 at $1.01/task | Claude Sonnet 5.5 (Anthropic): peak II 54.7 at $10.02/task"
+REQUIRED CHECK BEFORE FINISHING: Compare real per-task cost and accuracy against the budget goal and update config/models.ts before concluding.
 
 Action: Address the REQUIRED items above (or cite direct counter-evidence) before concluding.
 ```
