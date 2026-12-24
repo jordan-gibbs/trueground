@@ -11,7 +11,10 @@ import {
   shortHash
 } from "./store.mjs";
 
-const MUTATING_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+const MUTATING_TOOLS = new Set([
+  "Write", "Edit", "MultiEdit", "NotebookEdit",
+  "write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content"
+]);
 const EXEC_TOOLS = new Set(["Bash", "bash", "PowerShell", "powershell", "pwsh", "execute_command", "run_command"]);
 
 const ENV_VAR_VALUE_RE = /^(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|\$env:[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%|<[^>]+>|\.{2,})$/;
@@ -67,6 +70,18 @@ function extractToolResultText(content) {
 
 function resolveHookHost(payload = {}, explicitHost = null) {
   if (explicitHost) return String(explicitHost).trim().toLowerCase();
+  const camelEv = String(payload?.hookEventName || "").trim();
+  if (camelEv === "PreInvocation" || camelEv === "PostInvocation" || camelEv === "SessionStart" || camelEv === "Stop") {
+    return "antigravity";
+  }
+  if (
+    payload?.conversationId !== undefined ||
+    Array.isArray(payload?.workspacePaths) ||
+    payload?.transcriptPath !== undefined ||
+    payload?.lastUserInput !== undefined
+  ) {
+    return "antigravity";
+  }
   const ev = String(payload?.hook_event_name || payload?.event || "").trim();
   if (ev === "BeforeAgent" || ev === "AfterAgent") return "gemini";
   if (ev === "beforeSubmitPrompt" || ev === "stop") return "cursor";
@@ -77,6 +92,9 @@ function resolveHookHost(payload = {}, explicitHost = null) {
 
 function resolvePayloadCwd(payload = {}) {
   if (typeof payload?.cwd === "string" && payload.cwd.trim()) return payload.cwd.trim();
+  if (Array.isArray(payload?.workspacePaths) && typeof payload.workspacePaths[0] === "string" && payload.workspacePaths[0].trim()) {
+    return payload.workspacePaths[0].trim();
+  }
   if (Array.isArray(payload?.workspace_roots) && typeof payload.workspace_roots[0] === "string" && payload.workspace_roots[0].trim()) {
     return payload.workspace_roots[0].trim();
   }
@@ -84,7 +102,14 @@ function resolvePayloadCwd(payload = {}) {
 }
 
 function resolvePayloadSessionId(payload = {}) {
-  return String(payload?.session_id || payload?.conversation_id || payload?.turn_id || "default");
+  return String(payload?.session_id || payload?.conversation_id || payload?.conversationId || payload?.turn_id || "default");
+}
+
+function extractAntigravityUserText(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const m = s.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
+  return (m ? m[1] : s).trim();
 }
 
 export function isTrivialReadOnlyCommand(cmd) {
@@ -159,15 +184,175 @@ function summarizeToolUse(blk) {
   return out;
 }
 
+function decodeAgArg(val) {
+  if (typeof val !== "string") return val;
+  const t = val.trim();
+  if ((t.startsWith("\"") && t.endsWith("\"")) || (t.startsWith("{") && t.endsWith("}")) || (t.startsWith("[") && t.endsWith("]"))) {
+    try {
+      return JSON.parse(t);
+    } catch {
+      return val;
+    }
+  }
+  return val;
+}
+
+function readTranscriptTail(transcriptPath, maxBytes = 2_000_000) {
+  const st = fs.statSync(transcriptPath);
+  if (st.size <= maxBytes) return fs.readFileSync(transcriptPath, "utf8");
+  const fd = fs.openSync(transcriptPath, "r");
+  try {
+    const start = st.size - maxBytes;
+    const buf = Buffer.alloc(maxBytes);
+    const bytesRead = fs.readSync(fd, buf, 0, maxBytes, start);
+    const text = buf.subarray(0, bytesRead).toString("utf8");
+    const firstNl = text.indexOf("\n");
+    return firstNl >= 0 ? text.slice(firstNl + 1) : text;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export function parseAntigravityTranscript(transcriptPath) {
+  if (!transcriptPath || !fs.existsSync(transcriptPath)) {
+    return { ownerMessages: [], latestUser: "", latestAssistant: "", finalAssistantText: "", latestTurnTools: [], recentExchange: "" };
+  }
+  let raw;
+  try {
+    raw = readTranscriptTail(transcriptPath);
+  } catch {
+    return { ownerMessages: [], latestUser: "", latestAssistant: "", finalAssistantText: "", latestTurnTools: [], recentExchange: "" };
+  }
+
+  const turns = [];
+  let currentAssistant = null;
+  let pendingTools = [];
+
+  const flushAssistant = () => {
+    if (currentAssistant && (currentAssistant.text || currentAssistant.tools.length > 0)) {
+      turns.push(currentAssistant);
+    }
+    currentAssistant = null;
+    pendingTools = [];
+  };
+
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.replace(/^\uFEFF/, "").trim();
+    if (!trimmed.startsWith("{")) continue;
+    let obj;
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (!obj || typeof obj !== "object") continue;
+
+    if (obj.type === "USER_INPUT" && obj.source === "USER_EXPLICIT") {
+      const text = extractAntigravityUserText(obj.content);
+      if (!text || isSystemWrapperPrompt(text)) continue;
+      flushAssistant();
+      turns.push({ role: "owner", text, tools: [] });
+    } else if (obj.type === "PLANNER_RESPONSE" && obj.source === "MODEL") {
+      if (!currentAssistant) currentAssistant = { role: "assistant", text: "", finalText: "", tools: [] };
+      const text = typeof obj.content === "string" ? obj.content.trim() : "";
+      if (text) {
+        currentAssistant.text = currentAssistant.text ? `${currentAssistant.text}\n\n${text}` : text;
+        currentAssistant.finalText = text;
+      }
+      if (Array.isArray(obj.tool_calls)) {
+        for (const tc of obj.tool_calls) {
+          if (!tc || typeof tc !== "object") continue;
+          const rawName = String(tc.name || "tool");
+          const rawArgs = tc.args && typeof tc.args === "object" ? tc.args : {};
+          const decodedArgs = {};
+          for (const [k, v] of Object.entries(rawArgs)) decodedArgs[k] = decodeAgArg(v);
+          let effectiveName = rawName;
+          if (rawName === "call_mcp_tool" && typeof decodedArgs.ToolName === "string") {
+            const srv = typeof decodedArgs.ServerName === "string" ? decodedArgs.ServerName : "";
+            effectiveName = srv ? `mcp__${srv}__${decodedArgs.ToolName}` : decodedArgs.ToolName;
+          }
+          const fullCommand =
+            typeof decodedArgs.CommandLine === "string"
+              ? decodedArgs.CommandLine
+              : (typeof decodedArgs.command === "string" ? decodedArgs.command : null);
+          const cmdRedacted = fullCommand !== null ? redactSensitiveText(fullCommand) : null;
+          const target =
+            decodedArgs.Path ||
+            decodedArgs.TargetFile ||
+            decodedArgs.AbsolutePath ||
+            decodedArgs.file_path ||
+            decodedArgs.path ||
+            (cmdRedacted ? cmdRedacted.text.slice(0, 220) : "") ||
+            (typeof decodedArgs.query === "string" ? decodedArgs.query.slice(0, 120) : "");
+          const summarized = { name: effectiveName, target: String(target || ""), completed: false };
+          if (fullCommand !== null) {
+            summarized.fullCommand = fullCommand;
+            summarized.commandRedacted = cmdRedacted.text;
+            if (cmdRedacted.findings.length > 0) summarized.secretFindings = cmdRedacted.findings;
+          }
+          currentAssistant.tools.push(summarized);
+          pendingTools.push(summarized);
+        }
+      }
+    } else if (obj.type === "GENERIC" && pendingTools.length > 0) {
+      const matched = pendingTools.shift();
+      if (matched) {
+        matched.completed = obj.status !== "RUNNING";
+        if (obj.status === "ERROR" || (Number.isInteger(obj.exit_code) && obj.exit_code !== 0)) {
+          matched.errored = true;
+        }
+        const rawOut = typeof obj.content === "string"
+          ? obj.content.replace(/^(?:Created At:[^\n]*\n)?(?:Completed At:[^\n]*\n)?/i, "").trim()
+          : "";
+        if (rawOut) {
+          const red = redactSensitiveText(rawOut.replace(/\s+/g, " ").trim());
+          matched.outputPreview = red.text.slice(0, 320);
+          if (red.findings.length > 0) matched.outputSecretFindings = red.findings;
+        }
+      }
+    }
+  }
+  flushAssistant();
+
+  const ownerMessages = turns.filter((t) => t.role === "owner").map((t) => t.text);
+  const assistantTurns = turns.filter((t) => t.role === "assistant");
+  const latestUser = ownerMessages.length > 0 ? ownerMessages[ownerMessages.length - 1] : "";
+  const latestAstObj = assistantTurns.length > 0 ? assistantTurns[assistantTurns.length - 1] : null;
+  const latestAssistant = latestAstObj ? latestAstObj.text : "";
+  const finalAssistantText = latestAstObj ? (latestAstObj.finalText || latestAstObj.text) : "";
+  const latestTurnTools = latestAstObj ? latestAstObj.tools : [];
+
+  const recentSlice = turns.slice(-6).map((t) => {
+    if (t.role === "owner") return `[OWNER]: ${t.text.slice(0, 1200)}`;
+    const toolNote =
+      t.tools.length > 0
+        ? `\n[TOOLS USED]: ${t.tools.slice(0, 15).map((x) => `${x.name}(${x.target})`).join("; ")}`
+        : "";
+    return `[ASSISTANT]: ${t.text.slice(-2200)}${toolNote}`;
+  });
+
+  return {
+    ownerMessages,
+    latestUser,
+    latestAssistant,
+    finalAssistantText,
+    latestTurnTools,
+    recentExchange: recentSlice.join("\n\n")
+  };
+}
+
 export function parseClaudeTranscript(transcriptPath) {
   if (!transcriptPath || !fs.existsSync(transcriptPath)) {
     return { ownerMessages: [], latestUser: "", latestAssistant: "", finalAssistantText: "", latestTurnTools: [], recentExchange: "" };
   }
   let raw;
   try {
-    raw = fs.readFileSync(transcriptPath, "utf8");
+    raw = readTranscriptTail(transcriptPath);
   } catch {
     return { ownerMessages: [], latestUser: "", latestAssistant: "", finalAssistantText: "", latestTurnTools: [], recentExchange: "" };
+  }
+  if (/"type"\s*:\s*"(?:PLANNER_RESPONSE|USER_INPUT)"/.test(raw)) {
+    return parseAntigravityTranscript(transcriptPath);
   }
 
   const turns = [];
@@ -377,9 +562,15 @@ export function evaluateStopSignificance({
 
 export function handleUserPromptHook(payload = {}, { stateDir = null, host = null, now = nowIso } = {}) {
   const hookHost = resolveHookHost(payload, host);
+  if (hookHost === "antigravity" && Number(payload?.invocationNum || 0) > 0) {
+    return {};
+  }
   const cwd = resolvePayloadCwd(payload);
   if (shouldBypassHooks(cwd)) return hookHost === "cursor" ? { continue: true } : {};
-  const prompt = String(payload.prompt || "").trim();
+  const rawPrompt = hookHost === "antigravity"
+    ? extractAntigravityUserText(payload.prompt || payload.lastUserInput || "")
+    : String(payload.prompt || "").trim();
+  const prompt = rawPrompt.trim();
   if (!prompt || isSystemWrapperPrompt(prompt)) return hookHost === "cursor" ? { continue: true } : {};
 
   const sid = resolvePayloadSessionId(payload);
@@ -392,13 +583,23 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, host = nul
     resolved.projectId,
     (d) => {
       if (!Array.isArray(d.conversation_log)) d.conversation_log = [];
-      d.conversation_log.push({
-        role: "owner",
-        source: "user_prompt_hook",
-        text: prompt.slice(0, 4000),
-        session_id: sid,
-        at: now()
-      });
+      const clipped = prompt.slice(0, 4000);
+      const lastEntry = d.conversation_log[d.conversation_log.length - 1];
+      const duplicatePrompt =
+        lastEntry &&
+        lastEntry.role === "owner" &&
+        lastEntry.source === "user_prompt_hook" &&
+        String(lastEntry.session_id || "default") === sid &&
+        lastEntry.text === clipped;
+      if (!duplicatePrompt) {
+        d.conversation_log.push({
+          role: "owner",
+          source: "user_prompt_hook",
+          text: clipped,
+          session_id: sid,
+          at: now()
+        });
+      }
       if (d.conversation_log.length > 80) {
         d.conversation_log = d.conversation_log.slice(-80);
       }
@@ -442,6 +643,17 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, host = nul
     ? `Trueground notice: previous review did not complete (${lastErr.code}: ${String(lastErr.message || "").slice(0, 120)}).`
     : null;
 
+  if (hookHost === "antigravity") {
+    return {
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage: additionalContext
+          }
+        }
+      ]
+    };
+  }
   if (hookHost === "cursor") {
     return {
       continue: true,
@@ -551,6 +763,10 @@ function formatTurnToolTrace(tools = []) {
 
 export function handleStopHook(payload = {}, { stateDir = null, host = null, fakeHandler = null, now = nowIso } = {}) {
   const hookHost = resolveHookHost(payload, host);
+  if (hookHost === "antigravity") {
+    if (payload?.terminationReason && payload.terminationReason !== "NO_TOOL_CALL") return {};
+    if (payload?.fullyIdle === false) return {};
+  }
   const cwd = resolvePayloadCwd(payload);
   if (shouldBypassHooks(cwd)) return {};
 
@@ -575,7 +791,11 @@ export function handleStopHook(payload = {}, { stateDir = null, host = null, fak
     }
   };
 
-  const loopActive = Boolean(payload.stop_hook_active === true) || Number(payload.loop_count || 0) > 0;
+  const loopActive =
+    Boolean(payload.stop_hook_active === true) ||
+    Number(payload.loop_count || 0) > 0 ||
+    Boolean(payload.continuationActive === true) ||
+    (hookHost === "antigravity" && Number(payload.executionNum || 0) > 1);
   if (loopActive) {
     mutateProject(
       resolved.stateDir,
@@ -586,14 +806,16 @@ export function handleStopHook(payload = {}, { stateDir = null, host = null, fak
     return {};
   }
 
-  const parsed = parseClaudeTranscript(payload.transcript_path);
+  const transcriptPath = payload.transcript_path || payload.transcriptPath || null;
+  const parsed = parseClaudeTranscript(transcriptPath);
   const authenticatedOwnerPrompts = (existingDoc.conversation_log || [])
     .filter((e) => e.role === "owner" && e.source === "user_prompt_hook" && String(e.session_id || "default") === sid && e.text)
     .map((e) => e.text)
     .slice(-15);
-  const inlinePrompt = typeof payload.prompt === "string" && payload.prompt.trim() && !isSystemWrapperPrompt(payload.prompt)
-    ? payload.prompt.trim()
-    : "";
+  const rawInlinePrompt = hookHost === "antigravity"
+    ? extractAntigravityUserText(payload.prompt || payload.lastUserInput || "")
+    : (typeof payload.prompt === "string" ? payload.prompt.trim() : "");
+  const inlinePrompt = rawInlinePrompt && !isSystemWrapperPrompt(rawInlinePrompt) ? rawInlinePrompt : "";
   const latestUser = authenticatedOwnerPrompts[authenticatedOwnerPrompts.length - 1] || parsed.latestUser || inlinePrompt || "";
 
   // Cross-host repeat-block loop guard (protects Gemini AfterAgent and other hosts that omit stop_hook_active).
@@ -721,6 +943,9 @@ export function handleStopHook(payload = {}, { stateDir = null, host = null, fak
 
   if (shouldBlock) {
     const reason = formatBlockReason(receipt);
+    if (hookHost === "antigravity") {
+      return { decision: "continue", reason };
+    }
     if (hookHost === "gemini") {
       return { decision: "deny", reason };
     }

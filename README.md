@@ -39,7 +39,7 @@ Trueground runs a **separate, read-only model (or multi-vendor panel) outside th
 
 Trueground checks your agent’s work against your goal, local files and live sources. Clean turns pass silently.
 
-- **Automatic hooks** in Claude Code, Codex CLI, Gemini CLI and Cursor can block a turn with cited evidence.
+- **Automatic hooks** in Claude Code, Codex CLI, Gemini CLI, Cursor, and Antigravity can block a turn with cited evidence.
 - **MCP or CLI** gives other agents the same review through `trueground_review` or `trueground review`.
 
 This sample Stop hook flags the same pricing mistake.
@@ -114,8 +114,8 @@ trueground setup --non-interactive --scope global --mode hooks+mcp --host claude
 # Codex CLI locally with native hooks + Claude Opus 5.6 reviewer + Codex verifier (also adds .trueground/ to .gitignore)
 trueground setup --non-interactive --scope local --mode hooks+mcp --host codex --reviewer claude --model claude-opus-5-6 --verifier codex --verifier-model gpt-6.3-astra
 
-# Gemini CLI or Cursor globally with native hooks (BeforeAgent/AfterAgent or beforeSubmitPrompt/stop)
-trueground setup --non-interactive --scope global --mode hooks+mcp --host "gemini,cursor" --reviewer codex --model gpt-6.3-astra --verifier claude --verifier-model sonnet
+# Gemini CLI, Cursor, or Antigravity globally with native hooks
+trueground setup --non-interactive --scope global --mode hooks+mcp --host "gemini,cursor,antigravity" --reviewer codex --model gpt-6.3-astra --effort medium --verifier claude --verifier-model sonnet
 
 # OpenCode, Copilot, Amp, Cline, or Pi (multiple hosts at once via prompt+mcp)
 trueground setup --non-interactive --scope global --mode prompt+mcp --host "opencode,copilot,amp,cline,pi" --reviewer codex --model gpt-6.3-astra --verifier gemini --verifier-model auto
@@ -172,7 +172,7 @@ Trueground separates the **host agent** doing the work (`--host`) from the **rev
 | `codex` (OpenAI Codex CLI) | `hooks+mcp`, `prompt+mcp`, `mcp` | `~/.codex/config.toml`, `~/.codex/hooks.json`, `~/.codex/AGENTS.md` | `.codex/config.toml`, `.codex/hooks.json`, `AGENTS.md` |
 | `gemini` (Gemini CLI) | `hooks+mcp`, `prompt+mcp`, `mcp` | `~/.gemini/settings.json` (`BeforeAgent`/`AfterAgent`), `~/.gemini/GEMINI.md` | `.gemini/settings.json`, `GEMINI.md` |
 | `cursor` (Cursor) | `hooks+mcp`, `prompt+mcp`, `mcp` | `~/.cursor/mcp.json`, `~/.cursor/hooks.json` (`beforeSubmitPrompt`/`stop`) | `.cursor/mcp.json`, `.cursor/hooks.json`, `.cursor/rules/trueground.mdc` |
-| `antigravity` | `prompt+mcp`, `mcp` | `~/.gemini/antigravity/mcp_config.json` | `.mcp.json`, `AGENTS.md` |
+| `antigravity` | `hooks+mcp`, `prompt+mcp`, `mcp` | `~/.gemini/config/mcp_config.json`, `~/.gemini/config/hooks.json` (`PreInvocation`/`Stop`) | `.agents/hooks.json`, `.mcp.json`, `AGENTS.md` |
 | `opencode` (OpenCode) | `prompt+mcp`, `mcp` | `~/.config/opencode/opencode.json`, `~/.config/opencode/AGENTS.md` | `opencode.json`, `AGENTS.md` |
 | `copilot` (GitHub Copilot CLI) | `prompt+mcp`, `mcp` | `~/.copilot/mcp-config.json` | `.copilot/mcp-config.json`, `.github/copilot-instructions.md` |
 | `amp` (Sourcegraph Amp) | `prompt+mcp`, `mcp` | `~/.config/amp/settings.json`, `~/.config/amp/AGENTS.md` | `.amp/settings.json`, `AGENTS.md` |
@@ -255,7 +255,7 @@ Live web search is enabled by default (`reviewer.web: true`). Passing `--no-web`
 
 ## How It Works
 
-Trueground runs outside your working agent's conversation so it never shares the same tunnel vision. In Claude Code, Codex CLI, Gemini CLI, and Cursor, automatic lifecycle hooks (`Stop`, `AfterAgent`, `stop`) start a review when the agent edits files, runs commands, recommends a plan, or says it is done, passing a secret-redacted turn tool-trace (including failing test outputs and literal-credential flags without exposing raw secret values); other agents call Trueground through MCP (or CLI for Pi):
+Trueground runs outside your working agent's conversation so it never shares the same tunnel vision. In Claude Code, Codex CLI, Gemini CLI, Cursor, and Antigravity, automatic lifecycle hooks (`Stop`, `AfterAgent`, `stop`) start a review when the agent edits files, runs commands, recommends a plan, or says it is done, passing a secret-redacted turn tool-trace (including failing test outputs and literal-credential flags without exposing raw secret values); other agents call Trueground through MCP (or CLI for Pi):
 
 1. **Anchor to your goals (Pass 1, stops goal drift):** Sees only your literal owner intent and locked project facts before seeing your agent's draft, framing, or persuasion. *(Automatic Stop hooks skip Pass 1 by default to save time unless you ask for a full review; run `trueground config set hooks.skip_blind_on_stop false` to always include it.)*
 2. **Verify files and the live web (Pass 2, stops stale information):** Inspects real workspace files in read-only mode, searches the live web (when enabled), and optionally runs a multi-vendor overseer panel (`--panel` or `--overseers`).

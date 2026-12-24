@@ -25,7 +25,7 @@ export const SUPPORTED_HOSTS = [
   "cline",
   "pi"
 ];
-export const HOOK_CAPABLE_HOSTS = new Set(["claude", "codex", "gemini", "cursor"]);
+export const HOOK_CAPABLE_HOSTS = new Set(["claude", "codex", "gemini", "cursor", "antigravity"]);
 
 const PROMPT_START = "<!-- trueground:start -->";
 const PROMPT_END = "<!-- trueground:end -->";
@@ -83,6 +83,11 @@ function findGlobalTruegroundBin() {
   return null;
 }
 
+function formatShellArg(val) {
+  const s = String(val || "");
+  return /[\s"'`&|;()<>]/.test(s) ? `"${s}"` : s;
+}
+
 export function resolveInvocationSpec(cliPath) {
   const resolved = path.resolve(cliPath).replace(/\\/g, "/");
   if (!isEphemeralNpxPath(resolved)) {
@@ -90,7 +95,7 @@ export function resolveInvocationSpec(cliPath) {
       ephemeral: false,
       command: "node",
       prefixArgs: [resolved],
-      hookPrefix: `node "${resolved}"`
+      hookPrefix: `node ${formatShellArg(resolved)}`
     };
   }
   const globalBin = findGlobalTruegroundBin();
@@ -210,6 +215,36 @@ function removeCursorHooksFromJson(filePath, cleanLegacy = false) {
   if (changed) writeJsonAtomic(filePath, doc);
   return { filePath, removed: changed };
 }
+function removeAntigravityHooksFromJson(filePath, cleanLegacy = false) {
+  if (!fs.existsSync(filePath)) return { filePath, removed: false };
+  const doc = readRawJsonFile(filePath) || {};
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return { filePath, removed: false };
+  let changed = false;
+  if ("trueground" in doc) {
+    delete doc.trueground;
+    changed = true;
+  }
+  for (const [name, entry] of Object.entries(doc)) {
+    if (!entry || typeof entry !== "object") continue;
+    let entryChanged = false;
+    for (const evKey of ["PreInvocation", "Stop"]) {
+      if (!Array.isArray(entry[evKey])) continue;
+      const res = stripTruegroundFromFlatHookList(entry[evKey], cleanLegacy);
+      if (res.removed) {
+        entryChanged = true;
+        changed = true;
+      }
+      if (res.list.length === 0) delete entry[evKey];
+      else entry[evKey] = res.list;
+    }
+    if (entryChanged && Object.keys(entry).filter((k) => k !== "enabled").length === 0) {
+      delete doc[name];
+    }
+  }
+  if (changed) writeJsonAtomic(filePath, doc);
+  return { filePath, removed: changed };
+}
+
 function mergeJsonMcpServer(filePath, serverKey, serverConfig, rootKey = "mcpServers") {
   const doc = fs.existsSync(filePath) ? (readRawJsonFile(filePath) || {}) : {};
   if (!doc[rootKey] || typeof doc[rootKey] !== "object") doc[rootKey] = {};
@@ -489,10 +524,19 @@ export function detectEnvironment({ cwd = process.cwd(), homeDir = os.homedir(),
       local_files: [path.join(root, ".cursor", "mcp.json"), path.join(root, ".cursor", "hooks.json"), path.join(root, ".cursor", "rules", "trueground.mdc")]
     },
     antigravity: {
-      detected: fs.existsSync(path.join(homeDir, ".gemini", "antigravity")),
-      supports_hooks: false,
-      global_files: [path.join(homeDir, ".gemini", "antigravity", "mcp_config.json")],
-      local_files: [path.join(root, ".mcp.json"), path.join(root, "AGENTS.md")]
+      detected:
+        fs.existsSync(path.join(homeDir, ".gemini", "config")) ||
+        fs.existsSync(path.join(homeDir, ".gemini", "antigravity")),
+      supports_hooks: true,
+      global_files: [
+        path.join(homeDir, ".gemini", "config", "mcp_config.json"),
+        path.join(homeDir, ".gemini", "config", "hooks.json")
+      ],
+      local_files: [
+        path.join(root, ".agents", "hooks.json"),
+        path.join(root, ".mcp.json"),
+        path.join(root, "AGENTS.md")
+      ]
     },
     opencode: {
       detected: Boolean(providers.opencode?.available || fs.existsSync(path.join(homeDir, ".config", "opencode"))),
@@ -619,7 +663,7 @@ export function installHost({
     if (mode === "hooks+mcp") {
       const settings = fs.existsSync(settingsPath) ? (readRawJsonFile(settingsPath) || {}) : {};
       if (!settings.hooks || typeof settings.hooks !== "object") settings.hooks = {};
-      const stateFlag = scope === "local" ? ` --state "${path.resolve(stateDir).replace(/\\/g, "/")}"` : "";
+      const stateFlag = scope === "local" ? ` --state ${formatShellArg(path.resolve(stateDir).replace(/\\/g, "/"))}` : "";
       const upCmd = `${mcpSpec.hookPrefix} hook user-prompt${stateFlag}`;
       const stopCmd = `${mcpSpec.hookPrefix} hook stop${stateFlag}`;
 
@@ -668,7 +712,7 @@ export function installHost({
     warnings.push(`Host "${host}" does not support native Stop hooks; configured using prompt+mcp instead.`);
   }
 
-  const stateFlag = scope === "local" ? ` --state "${path.resolve(stateDir).replace(/\\/g, "/")}"` : "";
+  const stateFlag = scope === "local" ? ` --state ${formatShellArg(path.resolve(stateDir).replace(/\\/g, "/"))}` : "";
 
   if (host === "codex") {
     const tomlPath =
@@ -811,20 +855,42 @@ export function installHost({
   } else if (host === "antigravity") {
     const mcpPath =
       scope === "global"
-        ? path.join(homeDir, ".gemini", "antigravity", "mcp_config.json")
+        ? path.join(homeDir, ".gemini", "config", "mcp_config.json")
         : path.join(workspaceRoot, ".mcp.json");
+    const hooksPath =
+      scope === "global"
+        ? path.join(homeDir, ".gemini", "config", "hooks.json")
+        : path.join(workspaceRoot, ".agents", "hooks.json");
     mergeJsonMcpServer(mcpPath, "trueground", mcpEntry, "mcpServers");
     changes.push({ kind: "mcp", file: mcpPath });
-    if (effectiveMode === "prompt+mcp") {
+    if (effectiveMode === "hooks+mcp") {
+      const hooksDoc = fs.existsSync(hooksPath) ? (readRawJsonFile(hooksPath) || {}) : {};
+      const upCmd = `${mcpSpec.hookPrefix} hook user-prompt --host antigravity${stateFlag}`;
+      const stopCmd = `${mcpSpec.hookPrefix} hook stop --host antigravity${stateFlag}`;
+      hooksDoc.trueground = {
+        PreInvocation: [{ type: "command", command: upCmd, timeout: 10 }],
+        Stop: [{ type: "command", command: stopCmd, timeout: 270 }]
+      };
+      writeJsonAtomic(hooksPath, hooksDoc);
+      changes.push({ kind: "hooks", file: hooksPath, commands: { PreInvocation: upCmd, Stop: stopCmd } });
       if (scope === "local") {
-        const promptPath = path.join(workspaceRoot, "AGENTS.md");
-        upsertMarkedBlock(promptPath, PROMPT_START, PROMPT_END, buildPromptBlock());
-        changes.push({ kind: "prompt", file: promptPath });
-      } else {
-        warnings.push("Antigravity global MCP server configured at ~/.gemini/antigravity/mcp_config.json; add repo-local instructions with '--scope local --host antigravity' if desired.");
+        removeMarkedBlock(path.join(workspaceRoot, "AGENTS.md"), PROMPT_START, PROMPT_END);
       }
-    } else if (scope === "local") {
-      removeMarkedBlock(path.join(workspaceRoot, "AGENTS.md"), PROMPT_START, PROMPT_END);
+    } else {
+      if (removeAntigravityHooksFromJson(hooksPath, cleanLegacy).removed) {
+        changes.push({ kind: "hooks_removed", file: hooksPath });
+      }
+      if (effectiveMode === "prompt+mcp") {
+        if (scope === "local") {
+          const promptPath = path.join(workspaceRoot, "AGENTS.md");
+          upsertMarkedBlock(promptPath, PROMPT_START, PROMPT_END, buildPromptBlock());
+          changes.push({ kind: "prompt", file: promptPath });
+        } else {
+          warnings.push("Antigravity global MCP server configured at ~/.gemini/config/mcp_config.json; use --mode hooks+mcp for global automatic oversight or '--scope local --host antigravity' for repo-local AGENTS.md rules.");
+        }
+      } else if (scope === "local") {
+        removeMarkedBlock(path.join(workspaceRoot, "AGENTS.md"), PROMPT_START, PROMPT_END);
+      }
     }
   } else if (host === "opencode") {
     const cfgPath =
@@ -988,9 +1054,26 @@ export function uninstallHost({
       }
     }
   } else if (host === "antigravity") {
-    const mcpPath = scope === "global" ? path.join(homeDir, ".gemini", "antigravity", "mcp_config.json") : path.join(workspaceRoot, ".mcp.json");
-    if (removeJsonMcpServer(mcpPath, "trueground", "mcpServers").removed) removed.push({ kind: "mcp", file: mcpPath });
-    if (scope === "local") {
+    const mcpPath =
+      scope === "global"
+        ? path.join(homeDir, ".gemini", "config", "mcp_config.json")
+        : path.join(workspaceRoot, ".mcp.json");
+    const hooksPath =
+      scope === "global"
+        ? path.join(homeDir, ".gemini", "config", "hooks.json")
+        : path.join(workspaceRoot, ".agents", "hooks.json");
+    if (removeAntigravityHooksFromJson(hooksPath, cleanLegacy).removed) {
+      removed.push({ kind: "hooks", file: hooksPath });
+    }
+    if (removeJsonMcpServer(mcpPath, "trueground", "mcpServers").removed) {
+      removed.push({ kind: "mcp", file: mcpPath });
+    }
+    if (scope === "global") {
+      const legacyMcpPath = path.join(homeDir, ".gemini", "antigravity", "mcp_config.json");
+      if (removeJsonMcpServer(legacyMcpPath, "trueground", "mcpServers").removed) {
+        removed.push({ kind: "mcp", file: legacyMcpPath });
+      }
+    } else {
       const promptPath = path.join(workspaceRoot, "AGENTS.md");
       if (removeMarkedBlock(promptPath, PROMPT_START, PROMPT_END).removed) removed.push({ kind: "prompt", file: promptPath });
     }

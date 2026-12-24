@@ -36,6 +36,7 @@ import {
   handleUserPromptHook,
   isSystemWrapperPrompt,
   isTrivialReadOnlyCommand,
+  parseAntigravityTranscript,
   parseClaudeTranscript,
   redactSensitiveText,
   shouldBypassHooks
@@ -1786,7 +1787,7 @@ test("18. Redacted turn tool-trace (credential leak detection + test outputs) an
     assert.ok(sawProposal.includes("FAIL test/auth.test.mjs"));
 
     // 3. Native hooks+mcp wiring, sibling preservation, mode switching, and clean uninstall for Codex, Gemini CLI, and Cursor!
-    assert.deepEqual([...HOOK_CAPABLE_HOSTS].sort(), ["claude", "codex", "cursor", "gemini"]);
+    assert.deepEqual([...HOOK_CAPABLE_HOSTS].sort(), ["antigravity", "claude", "codex", "cursor", "gemini"]);
     fs.writeFileSync(path.join(fakeHome, ".codex", "hooks.json"), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "echo keep-codex" }] }] } }), "utf8");
     fs.writeFileSync(path.join(fakeHome, ".gemini", "settings.json"), JSON.stringify({ hooks: { AfterAgent: [{ matcher: "*", hooks: [{ name: "keep-gem", type: "command", command: "echo keep-gem" }] }] } }), "utf8");
     fs.writeFileSync(path.join(fakeHome, ".cursor", "hooks.json"), JSON.stringify({ version: 1, hooks: { stop: [{ command: "echo keep-cursor" }] } }), "utf8");
@@ -1893,6 +1894,236 @@ test("18. Redacted turn tool-trace (credential leak detection + test outputs) an
       assert.equal(verRes.status, 0, `${arg} failed: ${verRes.stderr}`);
       assert.equal(verRes.stdout.trim(), pkgVersion);
     }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("19. Antigravity 2.0 native PreInvocation/Stop hooks, transcript parser, and global/local install+uninstall", () => {
+  const tmp = makeTmpDir();
+  const fakeHome = path.join(tmp, "home");
+  const repoDir = path.join(tmp, "repo");
+  const stateDir = path.join(tmp, ".trueground");
+  fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true });
+  fs.mkdirSync(path.join(fakeHome, ".gemini", "config"), { recursive: true });
+  fs.writeFileSync(
+    path.join(fakeHome, ".gemini", "config", "mcp_config.json"),
+    JSON.stringify({ mcpServers: { existing: { command: "echo", args: ["ok"] } } }, null, 2),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(fakeHome, ".gemini", "config", "hooks.json"),
+    JSON.stringify({ "lint-checker": { PostToolUse: [{ matcher: "run_command", hooks: [{ type: "command", command: "echo lint" }] }] } }, null, 2),
+    "utf8"
+  );
+
+  try {
+    // 1. Global hooks+mcp install writes ~/.gemini/config/mcp_config.json + hooks.json while preserving siblings
+    const res = setupTrueground({
+      cliPath: CLI_PATH,
+      scope: "global",
+      mode: "hooks+mcp",
+      hosts: ["antigravity"],
+      cwd: repoDir,
+      homeDir: fakeHome,
+      stateDir,
+      reviewer: { provider: "codex", model: "gpt-6.3-astra", reasoning_effort: "medium" },
+      verifier: { provider: "claude", enabled: true }
+    });
+    assert.equal(res.hosts[0].mode, "hooks+mcp");
+    const mcpDoc = JSON.parse(fs.readFileSync(path.join(fakeHome, ".gemini", "config", "mcp_config.json"), "utf8"));
+    assert.ok(mcpDoc.mcpServers.existing);
+    assert.ok(mcpDoc.mcpServers.trueground);
+    const hooksDoc = JSON.parse(fs.readFileSync(path.join(fakeHome, ".gemini", "config", "hooks.json"), "utf8"));
+    assert.ok(hooksDoc["lint-checker"]);
+    assert.equal(hooksDoc.trueground.PreInvocation.length, 1);
+    assert.equal(hooksDoc.trueground.Stop.length, 1);
+    assert.ok(hooksDoc.trueground.Stop[0].command.includes("--host antigravity"));
+    assert.equal(hooksDoc.trueground.Stop[0].timeout, 270);
+
+    // 2. Antigravity transcript parser extracts USER_REQUEST, PLANNER_RESPONSE, redacted run_command, and failing GENERIC exit_code
+    const agTranscript = path.join(tmp, "ag-transcript.jsonl");
+    const agLines = [
+      {
+        step_index: 1,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        content: "<USER_REQUEST>\nNever embed live bearer tokens and make sure tests pass.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>now</ADDITIONAL_METADATA>"
+      },
+      {
+        step_index: 2,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        thinking: "Private thinking should never be treated as the visible reply.",
+        tool_calls: [
+          { name: "run_command", args: { CommandLine: '"curl -H \\"Authorization: Bearer live_secret_token_987654321\\" https://api.example.com"' } },
+          { name: "run_command", args: { CommandLine: '"npm test"' } }
+        ]
+      },
+      {
+        step_index: 3,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "DONE",
+        exit_code: 0,
+        content: "Created At: 2026-12-24\nCompleted At: 2026-12-24\n200 OK"
+      },
+      {
+        step_index: 4,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "DONE",
+        exit_code: 1,
+        content: "Created At: 2026-12-24\nCompleted At: 2026-12-24\nFAIL test/auth.test.mjs: Expected 200 received 500"
+      },
+      {
+        step_index: 5,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Done. All tests pass and no secrets were hardcoded."
+      }
+    ];
+    fs.writeFileSync(agTranscript, `${agLines.map((l) => JSON.stringify(l)).join("\n")}\n`, "utf8");
+
+    const parsed = parseAntigravityTranscript(agTranscript);
+    assert.equal(parsed.latestUser, "Never embed live bearer tokens and make sure tests pass.");
+    assert.equal(parsed.finalAssistantText, "Done. All tests pass and no secrets were hardcoded.");
+    assert.equal(parsed.latestTurnTools.length, 2);
+    assert.ok(parsed.latestTurnTools[0].secretFindings.includes("bearer_token"));
+    assert.ok(!parsed.latestTurnTools[0].commandRedacted.includes("live_secret_token_987654321"));
+    assert.equal(parsed.latestTurnTools[1].errored, true);
+    assert.ok(parsed.latestTurnTools[1].outputPreview.includes("FAIL test/auth.test.mjs"));
+
+    // 3. PreInvocation skips invocationNum > 0, and Stop emits strict { decision: "continue", reason }
+    const pre0 = handleUserPromptHook(
+      {
+        hookEventName: "PreInvocation",
+        invocationNum: 0,
+        conversationId: "ag-conv-1",
+        workspacePaths: [repoDir],
+        cwd: repoDir,
+        lastUserInput: "Never embed live bearer tokens and make sure tests pass."
+      },
+      { stateDir, host: "antigravity" }
+    );
+    assert.deepEqual(pre0, {});
+
+    let capturedProposal = "";
+    const agFake = (step, ctx) => {
+      if (step === "investigate") {
+        capturedProposal = String(ctx?.prompt || "");
+        return baseInvestigate({
+          verdict: "challenge",
+          objection: {
+            category: "factual_error",
+            impact: "material",
+            is_factual_error: true,
+            scope: "project",
+            threatened_purpose: "",
+            claim: "All tests pass and no secrets were hardcoded.",
+            anchor: "test/auth.test.mjs",
+            best_defense: "Command exited.",
+            reason: "npm test exited non-zero and a literal bearer token was passed in curl.",
+            next_check: "Fix failing test and use env var.",
+            evidence: [{ locator: "tool_trace:run_command", quote: "FAIL test/auth.test.mjs", origin: "workspace_observed", source_family: "tool:npm_test", scope: "project" }]
+          }
+        });
+      }
+      if (step === "verify") return baseVerify({ relation: "supports_objection" });
+      return { recommendation: "check", alternative: "alt", would_change_if: "fixed", key_assumptions: [], questions_to_test: [] };
+    };
+
+    // Skips non-idle or canceled Stop payloads
+    assert.deepEqual(
+      handleStopHook(
+        { hookEventName: "Stop", conversationId: "ag-conv-1", cwd: repoDir, transcriptPath: agTranscript, terminationReason: "USER_CANCELED", fullyIdle: true },
+        { stateDir, host: "antigravity", fakeHandler: agFake }
+      ),
+      {}
+    );
+    assert.deepEqual(
+      handleStopHook(
+        { hookEventName: "Stop", conversationId: "ag-conv-1", cwd: repoDir, transcriptPath: agTranscript, terminationReason: "NO_TOOL_CALL", fullyIdle: false },
+        { stateDir, host: "antigravity", fakeHandler: agFake }
+      ),
+      {}
+    );
+
+    // Normal completion triggers review and blocks with Antigravity protojson { decision: "continue", reason }
+    const stopBlock = handleStopHook(
+      {
+        hookEventName: "Stop",
+        conversationId: "ag-conv-1",
+        workspacePaths: [repoDir],
+        cwd: repoDir,
+        transcriptPath: agTranscript,
+        lastUserInput: "Never embed live bearer tokens and make sure tests pass.",
+        terminationReason: "NO_TOOL_CALL",
+        fullyIdle: true,
+        continuationActive: false,
+        executionNum: 1
+      },
+      { stateDir, host: "antigravity", fakeHandler: agFake }
+    );
+    assert.equal(stopBlock.decision, "continue");
+    assert.ok(stopBlock.reason.includes("REQUIRED FIX (factual_error):"));
+    assert.ok(capturedProposal.includes("LITERAL_CREDENTIAL_IN_COMMAND"));
+    assert.ok(!capturedProposal.includes("live_secret_token_987654321"));
+
+    // continuationActive: true prevents repeat block loop
+    const stopLoop = handleStopHook(
+      {
+        hookEventName: "Stop",
+        conversationId: "ag-conv-1",
+        cwd: repoDir,
+        transcriptPath: agTranscript,
+        terminationReason: "NO_TOOL_CALL",
+        fullyIdle: true,
+        continuationActive: true,
+        executionNum: 2
+      },
+      { stateDir, host: "antigravity", fakeHandler: agFake }
+    );
+    assert.deepEqual(stopLoop, {});
+
+    // Next user turn PreInvocation (invocationNum: 0) injects active alerts via strict injectSteps; invocationNum: 1 returns {}
+    const preNext0 = handleUserPromptHook(
+      {
+        hookEventName: "PreInvocation",
+        invocationNum: 0,
+        conversationId: "ag-conv-1",
+        cwd: repoDir,
+        lastUserInput: "Okay let's fix auth.test.mjs now."
+      },
+      { stateDir, host: "antigravity" }
+    );
+    assert.ok(Array.isArray(preNext0.injectSteps));
+    assert.ok(preNext0.injectSteps[0].systemMessage.systemMessage.includes("Open Trueground alerts"));
+
+    const preNext1 = handleUserPromptHook(
+      {
+        hookEventName: "PreInvocation",
+        invocationNum: 1,
+        conversationId: "ag-conv-1",
+        cwd: repoDir,
+        lastUserInput: "Okay let's fix auth.test.mjs now."
+      },
+      { stateDir, host: "antigravity" }
+    );
+    assert.deepEqual(preNext1, {});
+
+    // 4. Clean uninstall removes only trueground from mcp_config.json and hooks.json while keeping siblings intact
+    const un = uninstallTrueground({ scope: "global", hosts: ["antigravity"], cwd: repoDir, homeDir: fakeHome, stateDir });
+    assert.equal(un.hosts[0].removed.length, 2);
+    const mcpAfter = JSON.parse(fs.readFileSync(path.join(fakeHome, ".gemini", "config", "mcp_config.json"), "utf8"));
+    assert.ok(mcpAfter.mcpServers.existing);
+    assert.equal(mcpAfter.mcpServers.trueground, undefined);
+    const hooksAfter = JSON.parse(fs.readFileSync(path.join(fakeHome, ".gemini", "config", "hooks.json"), "utf8"));
+    assert.ok(hooksAfter["lint-checker"]);
+    assert.equal(hooksAfter.trueground, undefined);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
