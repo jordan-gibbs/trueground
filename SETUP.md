@@ -71,4 +71,4 @@ Tell the user:
 - The exact files modified (from the `setup --json` output).
 - Active reviewer and verifier models, mode, and scope.
 - That they should restart or start a fresh agent session for new hooks/MCP servers to load.
-- How to list/refresh models (`trueground models --refresh`), open the Owner Console (`trueground ui`, showing the review timeline and Token-Savings Meter), optionally enable hosted landscape lookup (`trueground config set landscape.enabled true` with `TRUEGROUND_API_KEY`; off by default), pause in any folder (`.trueground-ignore` or `TRUEGROUND_OFF=1`), swap models (`trueground config set reviewer.model ...`), and cleanly uninstall (`trueground uninstall --scope <global|local>`).
+- How to list/refresh models (`trueground models --refresh`), open the Owner Console (`trueground ui`, showing the review timeline and local project memory), pause in any folder (`.trueground-ignore` or `TRUEGROUND_OFF=1`), swap models (`trueground config set reviewer.model ...`), and cleanly uninstall (`trueground uninstall --scope <global|local>`).

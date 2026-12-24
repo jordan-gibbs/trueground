@@ -30,7 +30,7 @@ Asking your coding agent to "double-check its work" inside the same conversation
 Trueground runs a **separate, read-only model (or multi-vendor panel) outside the thread** to counter three specific failure modes:
 
 - **Goal drift:** Long sessions and context compactions quietly erode your original requirements. Trueground stores your literal goals, approved decisions, and open checks in local files on disk so agents cannot silently redefine "done."
-- **Stale information:** Agents answer pricing, release, API, and policy questions from frozen weights even when vendor docs changed last week. Trueground checks live primary sources on the web (or optional Live Landscape) before stale numbers shape your code.
+- **Stale information:** Agents answer pricing, release, API, and policy questions from frozen weights even when vendor docs changed last week. Trueground checks live primary sources on the web (or local verified evidence snapshots) before stale numbers shape your code.
 - **Cognitive bias:** Agents celebrate green wrapper scripts without checking what the script omitted. Trueground pairs an independent reviewer (ideally from a different vendor than your active agent) with a second-reader verifier that requires a cited file or URL quote before interrupting, so false completions get stopped while clean turns stay silent.
 
 ## Where Trueground Works (Inside Your Agent)
@@ -263,7 +263,7 @@ Trueground runs outside your working agent's conversation so it never shares the
 
 If nothing material is wrong, Trueground stays silent. Trueground never blocks the same turn twice in a row.
 
-**Overhead & gating:** Trivial turns (simple reads, typo fixes, formatting) are skipped automatically, and Stop hooks skip Pass 1 by default. When a substantive edit, recommendation, or completion claim triggers a full Pass 2 + Pass 3 verification with live web checks, expect roughly 45 to 75 seconds and your own reviewer/verifier model tokens (or run with `--no-verifier` for faster single-pass checks, or enable optional landscape lookup to cut web-search loops).
+**Overhead & gating:** Trivial turns (simple reads, typo fixes, formatting) are skipped automatically, and Stop hooks skip Pass 1 by default. When a substantive edit, recommendation, or completion claim triggers a full Pass 2 + Pass 3 verification with live web checks, expect roughly 45 to 75 seconds and your own reviewer/verifier model tokens (or run with `--no-verifier` for faster single-pass checks).
 
 ## Epistemic Memory Across Compactions
 
@@ -290,30 +290,21 @@ trueground config set verifier.provider claude
 trueground config set hooks.block_on_minor false
 ```
 
-## Optional Landscape Lookup & Token-Savings Meter
+## Optional Local Evidence Snapshots
 
-Trueground oversight always runs locally with your own models and keys (BYOK). By default, `landscape.enabled` is `false` and Trueground makes zero requests to any Trueground server.
+Trueground is 100% free, MIT open source, and always runs locally with your own models and keys (BYOK). By default, Trueground makes zero requests to any Trueground server.
 
-If you want faster reviews with fewer frontier web-search loops, you can optionally point Trueground at local verified evidence snapshots (`evidence_dir`) or opt in to the hosted live landscape (`https://api.trueground.dev/v1/hook`):
+If you maintain local Format v2 verified evidence snapshots on disk, you can point Trueground at that directory so Pass 2 and decision watches check local dated facts before running web searches:
 
 ```bash
-# Option A: 100% local Format v2 snapshot directory
 trueground config set evidence_dir /path/to/evidence-snapshots
-
-# Option B: Opt-in hosted live landscape (BYOK oversight stays local; fail-open on 402/429/offline)
-export TRUEGROUND_API_KEY=tg_live_...
-trueground config set landscape.enabled true
-
-# Query matched facts directly or view cumulative savings
 trueground evidence --query "Parallel Search Fast pricing"
 trueground status
 ```
 
-When matched facts are available before Pass 2, Trueground injects them as dated ground truth (`landscape_ground_truth`) into Pass 2 and Pass 3 and tracks a transparent **Token-Savings Meter** across `trueground status`, `trueground review`, MCP (`trueground_status` / `trueground_evidence`), and `trueground ui`. Savings are explicitly labeled as conservative estimates (`4,500` tokens and `9s` per avoided frontier web-search loop, `ceil(cards_used / 2)` capped at 4 per lookup). In a live 8-case paired A/B test against `https://api.trueground.dev/v1/hook` (`codex:gpt-6.3-astra` + `claude:sonnet`, 8/8 accuracy on both arms, 769ms avg lookup), hosted landscape pre-grounding cut median latency from `72.5s` to `64.5s` (`-8.0s`), mean web searches from `3.25` to `2.00` (`-38.5%`), and mean input tokens from `120,407` to `103,921` (`-13.7%`, and up to `-86.7%` / `2.4x` faster when cards directly settled the claim). For security, `TRUEGROUND_API_KEY` is only sent to trusted `trueground.dev` hosts; custom `landscape.api_url` endpoints never inherit it unless you explicitly configure `landscape.api_key_env`.
-
 ## Local Owner Console
 
-Inspect projects, approve draft decisions, resolve alerts with inline notes, browse the filterable review timeline, track the Token-Savings Meter, record owner intent, and run decision watches in your browser (localhost-only, CSRF-protected, zero external CDN dependencies):
+Inspect projects, approve draft decisions, resolve alerts with inline notes, browse the filterable review timeline, record owner intent, and run decision watches in your browser (localhost-only, CSRF-protected, zero external CDN dependencies):
 
 ```bash
 trueground ui
