@@ -9,7 +9,7 @@
 Trueground sits outside your agent's thread as an independent, read-only reviewer. It verifies claims against your goals, your files, and the live web before bad assumptions compound.
 
 - **39.4%** of audited agent turns had a material defect (`38.9%` platform-share-weighted)
-- **86.2%** went unraised in the next message and compounded
+- **86.2%** went unraised in the next message
 - **57.8%** blocked by Trueground on Wave 1 blind replay at **89.7%** precision, with **0%** minor nits blocked
 
 <details>
