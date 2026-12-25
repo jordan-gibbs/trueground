@@ -13,7 +13,7 @@ import {
   setupTrueground,
   uninstallTrueground
 } from "../src/adapters.mjs";
-import { hydrateModelCatalog, parseOverseerList } from "../src/catalog.mjs";
+import { hydrateModelCatalog, parseOverseerList, readCachedModelCatalog, resolveTriageTarget } from "../src/catalog.mjs";
 import {
   getConfigPath,
   loadConfig,
@@ -50,7 +50,7 @@ import { runDecisionWatches, searchLocalEvidence } from "../src/watch.mjs";
 import { startUiServer } from "../ui/server.mjs";
 
 const BOOL_FLAGS = new Set([
-  "json", "web", "no-web", "live", "skip-blind", "skip-verifier", "no-verifier",
+  "json", "web", "no-web", "live", "skip-blind", "skip-verifier", "no-verifier", "no-triage",
   "require-clear", "no-toast", "non-interactive", "clean-legacy", "smoke",
   "allow-agent-model-override", "no-agent-model-override", "refresh", "all", "here", "share", "panel", "help", "h", "version", "v", "V"
 ]);
@@ -342,6 +342,9 @@ async function main() {
         console.log(`Models [${prov}] (${info.source}): ${info.models.slice(0, 6).join(", ")}`);
       }
       console.log(`Recommendation: ${env.recommended.note}`);
+      if (env.recommended.triage?.enabled) {
+        console.log(`Pass 0 triage: auto (${env.recommended.triage.resolved_provider}${env.recommended.triage.resolved_model ? `:${env.recommended.triage.resolved_model}` : ""}, min_score=${env.recommended.triage.min_risk_score}, web_override=true)`);
+      }
       console.log(`Suggested setup: ${env.recommended.command}`);
       if (env.recommended.panel_command) {
         console.log(`Multi-vendor panel: ${env.recommended.panel_command}`);
@@ -376,7 +379,7 @@ async function main() {
         for (const [name, p] of entries) {
           const status = p.available ? (p.authenticated === false ? "installed (login required)" : `ready${p.version ? ` ${p.version}` : ""}`) : "not installed";
           console.log(`\n${name} | ${p.display_name} [${status}] | source=${p.source}`);
-          console.log(`  Recommended: ${p.recommended || "provider default"}${p.efforts.length ? ` | efforts: ${p.efforts.join(", ")}` : ""}`);
+          console.log(`  Recommended: ${p.recommended || "provider default"}${p.triage_recommended ? ` | Pass 0 triage: ${p.triage_recommended}` : ""}${p.efforts.length ? ` | efforts: ${p.efforts.join(", ")}` : ""}`);
           const shown = p.models.slice(0, 12).map((m) => (m.live ? `${m.id}*` : m.id)).join(", ");
           console.log(`  Models (${p.total_models}): ${shown}${p.total_models > 12 ? ", ..." : ""}`);
           if (!p.available) console.log(`  Install: ${p.install_hint}`);
@@ -390,7 +393,7 @@ async function main() {
   if (command === "setup" || command === "install") {
     const env = detectEnvironment({ cwd: flags.workspace || process.cwd() });
     const hasExplicitFlags = Boolean(
-      flags["non-interactive"] || flags.scope || flags.mode || flags.host || flags.reviewer || flags.model || flags.verifier || flags["no-verifier"] || flags.panel || flags.overseer || flags.overseers
+      flags["non-interactive"] || flags.scope || flags.mode || flags.host || flags.reviewer || flags.model || flags.verifier || flags["no-verifier"] || flags.triage || flags["triage-model"] || flags["no-triage"] || flags.panel || flags.overseer || flags.overseers
     );
     let out;
     if (!hasExplicitFlags && process.stdin.isTTY && !flags.json) {
@@ -450,6 +453,15 @@ async function main() {
             : (verProv === "openai-compatible" && flags["api-key-env"] ? { api_key_env: flags["api-key-env"] } : {})),
           enabled: !verDisabled
         },
+        triage: {
+          enabled: !(flags["no-triage"] || flags.triage === "none"),
+          ...(flags.triage ? { provider: flags.triage } : {}),
+          ...(flags["triage-model"] !== undefined ? { model: flags["triage-model"] === "default" ? null : flags["triage-model"] } : {}),
+          ...(flags["triage-effort"] !== undefined ? { reasoning_effort: flags["triage-effort"] === "none" ? null : flags["triage-effort"] } : {}),
+          ...(flags["triage-min-score"] !== undefined ? { min_risk_score: Number(flags["triage-min-score"]) } : {}),
+          ...(flags["triage-base-url"] ? { base_url: flags["triage-base-url"] } : {}),
+          ...(flags["triage-api-key-env"] ? { api_key_env: flags["triage-api-key-env"] } : {})
+        },
         evidenceDir: flags["evidence-dir"] || null,
         allowAgentModelOverride: Boolean(flags["allow-agent-model-override"]) && !flags["no-agent-model-override"],
         cleanLegacy: Boolean(flags["clean-legacy"])
@@ -465,6 +477,8 @@ async function main() {
         console.log(`Overseer panel (${out.config.overseer_strategy}): ${out.config.overseers.map((o) => `${o.provider}${o.model ? `:${o.model}` : ""}`).join(", ")}`);
       }
       console.log(`Verifier: ${out.config.verifier.enabled ? `${out.config.verifier.provider}${out.config.verifier.model ? `:${out.config.verifier.model}` : ""}` : "disabled"}`);
+      const resolvedSetupTriage = resolveTriageTarget(out.config);
+      console.log(`Pass 0 triage: ${resolvedSetupTriage.enabled ? `${resolvedSetupTriage.provider}${resolvedSetupTriage.model ? `:${resolvedSetupTriage.model}` : ""} (${resolvedSetupTriage.source}, min_score=${out.config.triage?.min_risk_score ?? 7}, web_override=${out.config.triage?.forward_on_web_check !== false})` : "disabled"}`);
       if (out.gitignore?.updated) {
         console.log(`Gitignore: added .trueground/ to ${out.gitignore.file}`);
       }
@@ -625,6 +639,8 @@ async function main() {
       ? true
       : cfg.overseers.every((o) => Boolean(providers[o.provider]?.available));
     const verReady = !cfg.verifier.enabled || cfg.verifier.provider === "none" || Boolean(providers[cfg.verifier.provider]?.available);
+    const resolvedDocTriage = resolveTriageTarget(cfg, { models: readCachedModelCatalog(stateDir)?.providers || null });
+    const triageReady = !resolvedDocTriage.enabled || resolvedDocTriage.provider === "none" || Boolean(providers[resolvedDocTriage.provider]?.available);
     let smoke = null;
     if (flags.smoke) {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "trueground-smoke-"));
@@ -644,13 +660,15 @@ async function main() {
       }
     }
     output = {
-      ok: revReady && panelReady && verReady && (!smoke || smoke.ok),
+      ok: revReady && panelReady && verReady && triageReady && (!smoke || smoke.ok),
       node: process.version,
       platform: process.platform,
       state_dir: stateDir,
       reviewer_ready: revReady,
       overseers_ready: panelReady,
       verifier_ready: verReady,
+      triage_ready: triageReady,
+      triage_resolved: resolvedDocTriage,
       config: cfg,
       projects_count: projects.length,
       providers,
@@ -664,6 +682,7 @@ async function main() {
         ? [`Overseer panel (${cfg.overseer_strategy || "all"}): ${cfg.overseers.map((o) => `${o.provider}${o.model ? `:${o.model}` : ""} (${providers[o.provider]?.available ? "ready" : "missing"})`).join(", ")}`]
         : []),
       `Verifier: ${cfg.verifier.enabled && cfg.verifier.provider !== "none" ? `${cfg.verifier.provider}${cfg.verifier.model ? `:${cfg.verifier.model}` : ""} (${verReady ? "ready" : "missing"})` : "disabled"}`,
+      `Pass 0 triage: ${resolvedDocTriage.enabled ? `${resolvedDocTriage.provider}${resolvedDocTriage.model ? `:${resolvedDocTriage.model}` : ""} (${resolvedDocTriage.source}, ${triageReady ? "ready" : "missing"})` : "disabled"}`,
       `Providers: ${Object.entries(providers).map(([k, v]) => `${k}=${v.available ? (v.version || "ok") : "missing"}`).join(" | ")}`
     ].concat(smoke ? [`Smoke check (built-in fake provider): ${smoke.ok ? "passed" : "failed"} (${smoke.route})`] : []).join("\n");
     if (!output.ok) exitCode = 1;

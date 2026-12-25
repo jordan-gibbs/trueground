@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { VALID_HOOK_LEVELS, loadConfig } from "./config.mjs";
-import { runReview } from "./review.mjs";
+import { runPass0Triage, runReview } from "./review.mjs";
 import {
   appendEventLog,
   loadProject,
@@ -1256,6 +1256,72 @@ export function handleStopHook(payload = {}, { stateDir = null, host = null, fak
       : `Latest assistant response:\n${tailBody}`;
   const proposalText = `${conclusionSection}${toolSummary}`;
 
+  // Pass 0 stateless risk triage (generalized across providers/small models; strictly fail-open and never skips explicit asks, post-block rechecks, low-mode checkpoints, shipping commits, or web-check-flagged turns).
+  let triageResult = null;
+  const bypassTriage =
+    cfg.triage?.enabled === false ||
+    String(cfg.triage?.provider || "auto").trim().toLowerCase() === "none" ||
+    sig.reason === "explicit_owner_ask" ||
+    Boolean(prevMeta.awaiting_recheck) ||
+    String(sig.reason || "").startsWith("low_cadence_") ||
+    (cfg.triage?.always_review_commit !== false &&
+      (sig.reason === "explicit_completion_claim" || sig.reason === "unresolved_failed_checks"));
+
+  if (!bypassTriage) {
+    triageResult = runPass0Triage({
+      stateDir: resolved.stateDir,
+      config: cfg,
+      goal: goalText,
+      proposal: proposalText,
+      phase: sig.phase,
+      workItem: sig.reason,
+      fakeHandler
+    });
+    appendEventLog(resolved.stateDir, resolved.projectId, {
+      type: "hook_stop_triage",
+      session_id: sid,
+      action: triageResult.action,
+      reason_code: triageResult.reason_code,
+      provider: triageResult.provider,
+      model: triageResult.model,
+      risk_score: triageResult.risk_score,
+      tier: triageResult.tier,
+      needs_web_check: triageResult.needs_web_check,
+      needs_workspace_check: triageResult.needs_workspace_check,
+      elapsed_ms: triageResult.elapsed_ms
+    });
+    mutateProject(
+      resolved.stateDir,
+      resolved.projectId,
+      (d) => {
+        if (!d.triage_totals || typeof d.triage_totals !== "object") {
+          d.triage_totals = { turns_triaged: 0, skipped: 0, forwarded: 0, web_overrides: 0, errors: 0 };
+        }
+        d.triage_totals.turns_triaged += 1;
+        if (triageResult.action === "skip") d.triage_totals.skipped += 1;
+        else d.triage_totals.forwarded += 1;
+        if (triageResult.reason_code === "web_check_override") d.triage_totals.web_overrides += 1;
+        if (triageResult.error) d.triage_totals.errors += 1;
+        setSessionMeta(d, {
+          last_triage: {
+            at: now(),
+            action: triageResult.action,
+            reason_code: triageResult.reason_code,
+            provider: triageResult.provider,
+            model: triageResult.model,
+            risk_score: triageResult.risk_score,
+            needs_web_check: triageResult.needs_web_check
+          },
+          ...(triageResult.action === "skip" ? { last_reviewed_hash: sig.turnHash } : {})
+        });
+      },
+      { workspace: resolved.workspace, now }
+    );
+    if (triageResult.action === "skip") {
+      return {};
+    }
+  }
+
   let receipt;
   try {
     receipt = runReview({
@@ -1272,6 +1338,7 @@ export function handleStopHook(payload = {}, { stateDir = null, host = null, fak
       skipBlind: sig.skipBlind,
       evidenceDir: cfg.evidence_dir || null,
       notify: false,
+      triageResult,
       timeoutMs: cfg.hooks?.turn_timeout_ms || 180_000,
       totalTimeoutMs: cfg.hooks?.total_timeout_ms || 270_000,
       fakeHandler,

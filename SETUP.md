@@ -36,20 +36,21 @@ Unless the user already specified all preferences in their prompt, send **one br
    - `hooks+mcp` (recommended for Claude Code, Codex CLI, Gemini CLI, Cursor, and Antigravity: automatic prompt + stop lifecycle hooks with secret-redacted turn tool-trace plus MCP tools)
    - `prompt+mcp` (recommended for OpenCode, Copilot, Amp, Cline, Pi, or hook-capable hosts if the user prefers manual MCP reviews: wires MCP + a clean removable prompt block; note Cursor, Antigravity, Copilot, and Cline use repo-local instructions rather than global prompt files)
    - `mcp` (MCP tools only, zero hooks, zero prompt edits; note Pi has no built-in MCP server config, so `--mode mcp` makes zero edits on Pi)
-4. **Reviewer, Multi-Vendor Panel & Verifier models:** show the recommended opposite-vendor pair (and multi-vendor `recommended.panel` if 2+ distinct opposite vendors are installed) plus top detected/catalog models from `trueground models --refresh --json` (for example: `codex:gpt-6.3-astra` reviewer + `claude` verifier, a multi-vendor panel `codex:gpt-6.3-astra,gemini:auto` with `--strategy all` or `rotate`, or `claude:opus` reviewer + `claude:sonnet` verifier if only Claude is installed). Note whether live web search is enabled (default `true`).
+4. **Reviewer, Verifier & Pass 0 Triage models:** show the recommended opposite-vendor pair (and multi-vendor `recommended.panel` if 2+ distinct opposite vendors are installed) plus top detected/catalog models from `trueground models --refresh --json` (for example: Pass 0 `auto` small model like `gpt-6-luna` / `haiku` / `gemini-3.1-flash-lite` -> `codex:gpt-6.2-sol` scout -> `claude:sonnet` verifier, or `codex:gpt-6.3-astra` for maximum hard-block recall). Note whether live web search is enabled (default `true`).
 
 ## Step 3: Run Non-Interactive Setup
 
 Execute one single-line deterministic command matching the user's choice (works in bash, zsh, and Windows PowerShell):
 
 ```bash
-trueground setup --non-interactive --scope <global|local> --mode <hooks+mcp|prompt+mcp|mcp> --host "<host1[,host2]>" [--reviewer <provider>] [--model <model>] [--effort <low|medium|high|xhigh|max>] [--panel | --overseers "<provider[:model[@effort]],...>"] [--strategy <all|rotate>] [--verifier <provider|none>] [--verifier-model <model>] [--base-url <url>] [--api-key-env <ENV_VAR>] [--verifier-base-url <url>] [--verifier-api-key-env <ENV_VAR>] [--evidence-dir <path>] --json
+trueground setup --non-interactive --scope <global|local> --mode <hooks+mcp|prompt+mcp|mcp> --host "<host1[,host2]>" [--reviewer <provider>] [--model <model>] [--effort <low|medium|high|xhigh|max>] [--panel | --overseers "<provider[:model[@effort]],...>"] [--strategy <all|rotate>] [--verifier <provider|none>] [--verifier-model <model>] [--triage <auto|provider|none>] [--triage-model <model>] [--triage-min-score <0-10>] [--base-url <url>] [--api-key-env <ENV_VAR>] [--verifier-base-url <url>] [--verifier-api-key-env <ENV_VAR>] [--evidence-dir <path>] --json
 ```
 
 Useful flags:
 - `--panel`: automatically select up to one installed opposite-vendor CLI per distinct vendor as a multi-vendor overseer panel (falling back to multi-model wrappers up to two overseers).
-- `--overseers "codex:gpt-6.3-astra,gemini:auto"`: explicitly configure multiple overseers from different vendors (repeatable or comma-separated).
+- `--overseers "codex:gpt-6.2-sol,gemini:auto"`: explicitly configure multiple overseers from different vendors (repeatable or comma-separated).
 - `--strategy <all|rotate>`: `all` runs every overseer sequentially in Pass 2 and escalates vendor splits to Pass 3; `rotate` cycles vendors turn by turn.
+- `--triage <auto|provider|none>` / `--triage-model <id>` / `--no-triage`: configure Pass 0 stateless risk triage (defaults to `auto`, picking the fast/small model for your reviewer provider with `min_risk_score: 7` and `forward_on_web_check: true`).
 - `--no-web`: disable live web search during reviews (tool-enforced on `codex` and `claude`; prompt-instructed on `gemini`).
 - `--no-verifier`: skip Pass 3 verifier (single-pass review only).
 - `--allow-agent-model-override`: opt in to letting MCP agents choose reviewer/verifier models per call (off by default for owner control; agents can never disable an enabled Pass 3 verifier).

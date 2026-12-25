@@ -60,12 +60,22 @@ export function computeStats(stateDir, { projectId = null, days = null, nowMs = 
   let landscapeCards = 0;
   let estTokensSaved = 0;
   let estWebSearchesAvoided = 0;
+  let triageTurns = 0;
+  let triageSkipped = 0;
+  let triageForwarded = 0;
+  let triageWebOverrides = 0;
   const latencies = [];
   const byCategory = {};
   const catches = [];
   const activeProjects = new Set();
 
   for (const doc of docs) {
+    if (doc.triage_totals && typeof doc.triage_totals === "object") {
+      triageTurns += Number(doc.triage_totals.turns_triaged || 0);
+      triageSkipped += Number(doc.triage_totals.skipped || 0);
+      triageForwarded += Number(doc.triage_totals.forwarded || 0);
+      triageWebOverrides += Number(doc.triage_totals.web_overrides || 0);
+    }
     for (const r of doc.reviews || []) {
       if (cutoffMs !== null) {
         const tsMs = Date.parse(r.timestamp || "");
@@ -179,6 +189,12 @@ export function computeStats(stateDir, { projectId = null, days = null, nowMs = 
       est_tokens_saved: estTokensSaved,
       est_web_searches_avoided: estWebSearchesAvoided
     },
+    triage: {
+      turns_triaged: triageTurns,
+      skipped: triageSkipped,
+      forwarded: triageForwarded,
+      web_overrides: triageWebOverrides
+    },
     recent_catches: catches.slice(0, 3)
   };
 }
@@ -212,6 +228,12 @@ export function formatStatsCard(stats) {
     lines.push(`Top catch types:              ${catSummary}`);
   }
   lines.push(`Review speed & caching:       ${medSec} | ${stats.tokens.cache_hit_pct}% cached input`);
+  if (stats.triage && stats.triage.turns_triaged > 0) {
+    const skipPct = Math.round((stats.triage.skipped / stats.triage.turns_triaged) * 1000) / 10;
+    lines.push(
+      `Pass 0 risk triage:           ${stats.triage.skipped}/${stats.triage.turns_triaged} skipped (${skipPct}%), ${stats.triage.web_overrides} web-check override(s)`
+    );
+  }
   if (stats.landscape_savings.cards_used > 0) {
     lines.push(
       `Est. landscape savings:       ${stats.landscape_savings.cards_used} cards | ~${stats.landscape_savings.est_tokens_saved.toLocaleString()} tokens & ${stats.landscape_savings.est_web_searches_avoided} web searches saved`
@@ -243,6 +265,12 @@ export function formatStatsShare(stats) {
     `Trueground receipt${windowLabel} across ${stats.total_reviews} reviews:`,
     `- ${parts.join(" | ")}`
   ];
+  if (stats.triage && stats.triage.turns_triaged > 0) {
+    const skipPct = Math.round((stats.triage.skipped / stats.triage.turns_triaged) * 1000) / 10;
+    lines.push(
+      `Pass 0 risk triage:           ${stats.triage.skipped}/${stats.triage.turns_triaged} skipped (${skipPct}%), ${stats.triage.web_overrides} web-check override(s)`
+    );
+  }
   if (stats.landscape_savings.cards_used > 0) {
     lines.push(
       `- Est. ~${stats.landscape_savings.est_tokens_saved.toLocaleString()} tokens & ${stats.landscape_savings.est_web_searches_avoided} web searches saved via ${stats.landscape_savings.cards_used} verified landscape cards`

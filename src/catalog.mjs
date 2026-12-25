@@ -13,37 +13,41 @@ export const BASELINE_CATALOG = {
     display_name: "OpenAI Codex CLI",
     cli_bin: "codex",
     install_hint: "npm install -g @openai/codex",
-    recommended: "gpt-6.3-astra",
+    recommended: "gpt-6.2-sol",
+    triage_recommended: "gpt-6-luna",
+    triage_effort: "low",
     efforts: ["low", "medium", "high", "xhigh"],
     supports_web: true,
     read_only_mode: "native (--sandbox read-only)",
     models: [
-      { id: "gpt-6.3-astra", tier: "flagship", note: "Top frontier reasoning and adversarial code review" },
-      { id: "gpt-6.2-sol", tier: "balanced", note: "Fast balanced reviewer for everyday turns" },
+      { id: "gpt-6.2-sol", tier: "balanced", note: "Default balanced scout: 48% cheaper than Astra with matching live web search" },
+      { id: "gpt-6.3-astra", tier: "flagship", note: "Top frontier reasoning and maximum hard-block adversarial review" },
       { id: "gpt-6.2-astra", tier: "flagship", note: "Previous Astra checkpoint" },
       { id: "gpt-6.1-terra", tier: "specialized", note: "Visual and structured reasoning" },
       { id: "gpt-6.1-sol", tier: "balanced", note: "Balanced GPT-6.1 tier" },
-      { id: "gpt-6-luna", tier: "fast", note: "Low-cost high-speed verification" }
+      { id: "gpt-6-luna", tier: "fast", note: "Ultra-low-cost Pass 0 stateless risk triage ($0.10/1M in)" }
     ]
   },
   claude: {
     display_name: "Claude Code CLI",
     cli_bin: "claude",
     install_hint: "npm install -g @anthropic-ai/claude-code",
-    recommended: "opus",
+    recommended: "sonnet",
+    triage_recommended: "haiku",
+    triage_effort: null,
     efforts: ["low", "medium", "high", "xhigh", "max"],
     supports_web: true,
     read_only_mode: "native (--tools Read,Grep,Glob,WebSearch,WebFetch --permission-mode dontAsk)",
     models: [
-      { id: "opus", tier: "alias", note: "Always resolves to latest Claude Opus" },
-      { id: "sonnet", tier: "alias", note: "Always resolves to latest Claude Sonnet" },
-      { id: "haiku", tier: "alias", note: "Always resolves to latest Claude Haiku" },
+      { id: "sonnet", tier: "alias", note: "Recommended balanced reviewer and Pass 3 verifier (resolves to latest Sonnet)" },
+      { id: "opus", tier: "alias", note: "Flagship heavy reviewer (resolves to latest Claude Opus)" },
+      { id: "haiku", tier: "alias", note: "Low-cost Pass 0 stateless risk triage (resolves to latest Claude Haiku)" },
       { id: "claude-opus-5-6", tier: "flagship", note: "Flagship agentic coding and architecture review" },
-      { id: "claude-sonnet-5-6", tier: "balanced", note: "Fast speed/intelligence balance" },
+      { id: "claude-sonnet-5-6", tier: "balanced", note: "Fast speed/intelligence balance and high-precision Pass 3 judge" },
       { id: "claude-fable-5-2", tier: "flagship", note: "Heavy long-horizon reasoning" },
       { id: "claude-opus-5-5", tier: "previous", note: "Claude Opus 5.5" },
       { id: "claude-sonnet-5-5", tier: "previous", note: "Claude Sonnet 5.5" },
-      { id: "claude-haiku-5-5", tier: "fast", note: "Fast low-cost verification" }
+      { id: "claude-haiku-5-5", tier: "fast", note: "Fast low-cost Pass 0 risk triage" }
     ]
   },
   gemini: {
@@ -51,6 +55,8 @@ export const BASELINE_CATALOG = {
     cli_bin: "gemini",
     install_hint: "npm install -g @google/gemini-cli",
     recommended: "auto",
+    triage_recommended: "gemini-3.1-flash-lite",
+    triage_effort: null,
     efforts: [],
     supports_web: true,
     read_only_mode: "native (--approval-mode plan)",
@@ -62,7 +68,7 @@ export const BASELINE_CATALOG = {
       { id: "gemini-3.8-flash", tier: "balanced", note: "GA production workhorse" },
       { id: "gemini-3.5-flash", tier: "balanced", note: "Widely available CLI flash model" },
       { id: "gemini-3.1-pro-preview", tier: "flagship", note: "Gemini 3.1 Pro reasoning" },
-      { id: "gemini-3.1-flash-lite", tier: "fast", note: "Ultra-fast low-cost flash lite" },
+      { id: "gemini-3.1-flash-lite", tier: "fast", note: "Ultra-fast low-cost Pass 0 triage model" },
       { id: "gemini-2.5-pro", tier: "previous", note: "Stable Gemini 2.5 Pro" }
     ]
   },
@@ -71,6 +77,8 @@ export const BASELINE_CATALOG = {
     cli_bin: "opencode",
     install_hint: "npm install -g opencode-ai",
     recommended: null,
+    triage_recommended: "opencode/deepseek-v4.1-flash-free",
+    triage_effort: "low",
     efforts: ["low", "medium", "high"],
     supports_web: true,
     read_only_mode: "prompt-enforced isolated run",
@@ -89,6 +97,8 @@ export const BASELINE_CATALOG = {
     cli_bin: "copilot",
     install_hint: "npm install -g @github/copilot",
     recommended: "claude-sonnet-5-6",
+    triage_recommended: "gpt-6-luna",
+    triage_effort: null,
     efforts: [],
     supports_web: false,
     read_only_mode: "native (--available-tools view,grep,glob --deny-tool write --deny-tool shell(*))",
@@ -97,7 +107,9 @@ export const BASELINE_CATALOG = {
       { id: "claude-sonnet-5-6", tier: "balanced", note: "Claude Sonnet 5.6 via Copilot" },
       { id: "gpt-6.3-astra", tier: "flagship", note: "GPT-6.3 Astra via Copilot" },
       { id: "gpt-6.2-sol", tier: "balanced", note: "GPT-6.2 Sol via Copilot" },
-      { id: "gemini-4-neon", tier: "balanced", note: "Gemini 4 Neon via Copilot" }
+      { id: "gemini-4-neon", tier: "balanced", note: "Gemini 4 Neon via Copilot" },
+      { id: "gpt-6-luna", tier: "fast", note: "Fast low-cost Pass 0 triage via Copilot" },
+      { id: "claude-haiku-5-5", tier: "fast", note: "Fast Claude Haiku Pass 0 triage via Copilot" }
     ]
   },
   "cursor-agent": {
@@ -105,6 +117,8 @@ export const BASELINE_CATALOG = {
     cli_bin: "agent",
     install_hint: "curl https://cursor.com/install -fsS | bash",
     recommended: null,
+    triage_recommended: "composer-1",
+    triage_effort: null,
     efforts: [],
     supports_web: true,
     read_only_mode: "native (headless -p without --force)",
@@ -114,21 +128,23 @@ export const BASELINE_CATALOG = {
       { id: "gpt-6.3-astra", tier: "flagship", note: "GPT-6.3 Astra via Cursor" },
       { id: "gpt-6.2-sol", tier: "balanced", note: "GPT-6.2 Sol via Cursor" },
       { id: "gemini-4-neon", tier: "balanced", note: "Gemini 4 Neon via Cursor" },
-      { id: "composer-1", tier: "fast", note: "Cursor Composer model" }
+      { id: "composer-1", tier: "fast", note: "Cursor Composer fast model" }
     ]
   },
   amp: {
     display_name: "Sourcegraph Amp CLI",
     cli_bin: "amp",
     install_hint: "npm install -g @ampcode/cli",
-    recommended: "deep",
+    recommended: "smart",
+    triage_recommended: "fast",
+    triage_effort: null,
     efforts: ["low", "medium", "high"],
     supports_web: true,
     read_only_mode: "prompt-enforced execute mode (amp -x)",
     models: [
       { id: "deep", tier: "flagship", note: "Amp deep mode (autonomous research and reasoning)" },
-      { id: "smart", tier: "balanced", note: "Amp smart mode (flagship balanced)" },
-      { id: "fast", tier: "fast", note: "Amp fast mode (low-latency checks)" }
+      { id: "smart", tier: "balanced", note: "Amp smart mode (balanced scout)" },
+      { id: "fast", tier: "fast", note: "Amp fast mode (low-latency Pass 0 triage)" }
     ]
   },
   cline: {
@@ -136,6 +152,8 @@ export const BASELINE_CATALOG = {
     cli_bin: "cline",
     install_hint: "npm install -g cline",
     recommended: "claude-sonnet-5-6",
+    triage_recommended: "deepseek/deepseek-v4.1-flash",
+    triage_effort: "low",
     efforts: ["none", "low", "medium", "high", "xhigh"],
     supports_web: true,
     read_only_mode: "native (--plan --auto-approve false)",
@@ -153,16 +171,21 @@ export const BASELINE_CATALOG = {
     cli_bin: "pi",
     install_hint: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
     recommended: null,
+    triage_recommended: null,
+    triage_effort: "low",
     efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
     supports_web: false,
     read_only_mode: "native (--tools read / --no-tools --no-approve)",
     models: [
       { id: "anthropic/claude-opus-5-6", tier: "flagship", note: "Claude Opus 5.6 via Pi" },
       { id: "anthropic/claude-sonnet-5-6", tier: "balanced", note: "Claude Sonnet 5.6 via Pi" },
+      { id: "anthropic/claude-haiku-5-5", tier: "fast", note: "Claude Haiku 5.5 via Pi" },
       { id: "openai/gpt-6.3-astra", tier: "flagship", note: "GPT-6.3 Astra via Pi" },
       { id: "openai/gpt-6.2-sol", tier: "balanced", note: "GPT-6.2 Sol via Pi" },
+      { id: "openai/gpt-6-luna", tier: "fast", note: "GPT-6 Luna via Pi" },
       { id: "google/gemini-4-carbon", tier: "flagship", note: "Gemini 4 Carbon via Pi" },
-      { id: "google/gemini-4-neon", tier: "balanced", note: "Gemini 4 Neon via Pi" }
+      { id: "google/gemini-4-neon", tier: "balanced", note: "Gemini 4 Neon via Pi" },
+      { id: "google/gemini-3.1-flash-lite", tier: "fast", note: "Gemini 3.1 Flash Lite via Pi" }
     ]
   },
   "openai-compatible": {
@@ -170,15 +193,18 @@ export const BASELINE_CATALOG = {
     cli_bin: null,
     install_hint: "Set OPENAI_API_KEY, OPENROUTER_API_KEY, or --base-url",
     recommended: "gpt-6.2-sol",
+    triage_recommended: "gpt-6-luna",
+    triage_effort: null,
     efforts: [],
     supports_web: false,
     read_only_mode: "native (stateless HTTP chat completions)",
     models: [
       { id: "gpt-6.3-astra", tier: "flagship", note: "OpenAI flagship reasoning" },
       { id: "gpt-6.2-sol", tier: "balanced", note: "OpenAI balanced workhorse" },
-      { id: "gpt-6-luna", tier: "fast", note: "OpenAI low-cost fast model" },
+      { id: "gpt-6-luna", tier: "fast", note: "OpenAI low-cost Pass 0 triage model" },
       { id: "anthropic/claude-opus-5-6", tier: "flagship", note: "OpenRouter: Claude Opus 5.6" },
       { id: "anthropic/claude-sonnet-5-6", tier: "balanced", note: "OpenRouter: Claude Sonnet 5.6" },
+      { id: "anthropic/claude-haiku-5-5", tier: "fast", note: "OpenRouter: Claude Haiku 5.5" },
       { id: "google/gemini-4-carbon", tier: "flagship", note: "OpenRouter: Gemini 4 Carbon" },
       { id: "google/gemini-4-neon", tier: "balanced", note: "OpenRouter: Gemini 4 Neon" },
       { id: "deepseek/deepseek-v4.1-flash", tier: "fast", note: "OpenRouter: DeepSeek V4.1 Flash" }
@@ -381,11 +407,110 @@ function mergeModels(baselineModels, liveIds) {
   return merged;
 }
 
+const SMALL_TRIAGE_MODEL_RE = /(luna|haiku|flash-lite|flash|mini|nano|composer|fast|3b|4b|7b|8b)/i;
+
 function pickRecommended(provider, models) {
   const baseRec = BASELINE_CATALOG[provider]?.recommended;
   if (baseRec && models.some((m) => m.id === baseRec)) return baseRec;
-  const preferred = models.find((m) => m.tier === "flagship") || models.find((m) => m.tier === "alias") || models[0];
+  const preferred = models.find((m) => m.tier === "balanced") || models.find((m) => m.tier === "flagship") || models.find((m) => m.tier === "alias") || models[0];
   return preferred ? preferred.id : (baseRec || null);
+}
+
+export function pickTriageModel(provider, { models = null, baseUrl = null, apiKeyEnv = null, fallbackModel = null, env = process.env } = {}) {
+  const prov = String(provider || "").trim().toLowerCase();
+  if (!prov || prov === "none") return null;
+  if (prov === "fake") return "fake";
+
+  const list = Array.isArray(models)
+    ? models.map((m) => (typeof m === "string" ? { id: m, tier: null } : m)).filter((m) => m?.id)
+    : [];
+
+  if (prov === "openai-compatible") {
+    const ep = resolveOpenAiCompatibleEndpoint({ baseUrl, apiKeyEnv, env });
+    if (ep.isCustomEndpoint) {
+      const localSmall = list.find((m) => m.tier === "fast" || SMALL_TRIAGE_MODEL_RE.test(m.id));
+      return localSmall ? localSmall.id : (fallbackModel || null);
+    }
+    if (String(ep.baseUrl || "").toLowerCase().includes("openrouter.ai")) {
+      const orFast = list.find((m) => m.id === "deepseek/deepseek-v4.1-flash" || m.id === "openai/gpt-6-luna" || m.tier === "fast");
+      return orFast ? orFast.id : "deepseek/deepseek-v4.1-flash";
+    }
+    const oaFast = list.find((m) => m.id === "gpt-6-luna" || m.tier === "fast");
+    return oaFast ? oaFast.id : "gpt-6-luna";
+  }
+
+  const baseRec = BASELINE_CATALOG[prov]?.triage_recommended ?? null;
+  if (list.length > 0) {
+    if (baseRec && list.some((m) => m.id === baseRec)) return baseRec;
+    const fastTier = list.find((m) => m.tier === "fast");
+    if (fastTier) return fastTier.id;
+    const nameMatch = list.find((m) => SMALL_TRIAGE_MODEL_RE.test(m.id));
+    if (nameMatch) return nameMatch.id;
+  }
+  return baseRec ?? fallbackModel ?? null;
+}
+
+export function resolveTriageTarget(cfg, { models = null, env = process.env } = {}) {
+  const t = cfg?.triage || {};
+  const enabled = t.enabled !== false && String(t.provider || "auto").trim().toLowerCase() !== "none";
+  if (!enabled) {
+    return {
+      enabled: false,
+      provider: "none",
+      model: null,
+      reasoning_effort: null,
+      base_url: null,
+      api_key_env: null,
+      source: "disabled"
+    };
+  }
+
+  const rawProv = String(t.provider || "auto").trim().toLowerCase();
+  const leadOverseer = Array.isArray(cfg?.overseers) && cfg.overseers.length > 0 ? parseOverseerSpec(cfg.overseers[0]) : null;
+  const primaryRevProv = leadOverseer?.provider || cfg?.reviewer?.provider || "codex";
+  const primaryRevModel = leadOverseer?.model ?? cfg?.reviewer?.model ?? null;
+  const primaryRevBaseUrl = leadOverseer?.base_url || cfg?.reviewer?.base_url || null;
+  const primaryRevApiKeyEnv = leadOverseer?.api_key_env || cfg?.reviewer?.api_key_env || null;
+
+  const isAuto = !rawProv || rawProv === "auto";
+  const resolvedProv = isAuto ? primaryRevProv : rawProv;
+  const inheritCompat =
+    resolvedProv === "openai-compatible" &&
+    !t.base_url &&
+    primaryRevProv === "openai-compatible" &&
+    Boolean(primaryRevBaseUrl);
+  const baseUrl = t.base_url || (inheritCompat ? primaryRevBaseUrl : null);
+  const apiKeyEnv = t.api_key_env || (inheritCompat ? primaryRevApiKeyEnv : null);
+  const provModels = models?.[resolvedProv]?.models || null;
+  const explicitModel = t.model !== undefined && t.model !== null && String(t.model).trim() ? String(t.model).trim() : null;
+  const resolvedModel =
+    explicitModel ||
+    pickTriageModel(resolvedProv, {
+      models: provModels,
+      baseUrl,
+      apiKeyEnv,
+      fallbackModel: resolvedProv === primaryRevProv ? primaryRevModel : null,
+      env
+    });
+
+  const rawEffort = t.reasoning_effort !== undefined && t.reasoning_effort !== null && String(t.reasoning_effort).trim()
+    ? String(t.reasoning_effort).trim()
+    : null;
+  const resolvedEffort = rawEffort === "auto" || !rawEffort
+    ? (BASELINE_CATALOG[resolvedProv]?.triage_effort ?? null)
+    : rawEffort === "none"
+      ? null
+      : rawEffort;
+
+  return {
+    enabled: true,
+    provider: resolvedProv,
+    model: resolvedModel,
+    reasoning_effort: resolvedEffort,
+    base_url: baseUrl,
+    api_key_env: apiKeyEnv,
+    source: isAuto ? "auto" : "explicit"
+  };
 }
 
 function fetchOpenAiCompatibleModelsSync({ baseUrl, apiKeyEnv }) {
@@ -546,6 +671,7 @@ export function hydrateModelCatalog({
       read_only_mode: base.read_only_mode,
       source,
       recommended: pickRecommended(name, models),
+      triage_recommended: pickTriageModel(name, { models, baseUrl, apiKeyEnv }),
       efforts: base.efforts,
       total_models: models.length,
       models
@@ -581,14 +707,17 @@ export function getQuickProviderModels(providers, { stateDir = null, homeDir = o
     if (cachedProv?.models?.length > 0) {
       summary[name] = {
         recommended: cachedProv.recommended,
+        triage_recommended: cachedProv.triage_recommended ?? pickTriageModel(name, { models: cachedProv.models }),
         source: cachedProv.source,
         models: cachedProv.models.slice(0, 12).map((m) => m.id)
       };
       continue;
     }
     if (name === "codex" && codexLive?.length > 0) {
+      const mergedCodex = mergeModels(BASELINE_CATALOG.codex.models, codexLive);
       summary[name] = {
-        recommended: pickRecommended("codex", mergeModels(BASELINE_CATALOG.codex.models, codexLive)),
+        recommended: pickRecommended("codex", mergedCodex),
+        triage_recommended: pickTriageModel("codex", { models: mergedCodex }),
         source: "live_codex_cache",
         models: codexLive.slice(0, 12)
       };
@@ -597,6 +726,7 @@ export function getQuickProviderModels(providers, { stateDir = null, homeDir = o
     const base = BASELINE_CATALOG[name];
     summary[name] = {
       recommended: base.recommended,
+      triage_recommended: pickTriageModel(name, { models: base.models }),
       source: "baseline_2026_12",
       models: base.models.slice(0, 12).map((m) => m.id)
     };

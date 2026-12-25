@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { VALID_PROVIDERS, VALID_VERIFIER_PROVIDERS, resolveOpenAiCompatibleEndpoint } from "./config.mjs";
+import { VALID_PROVIDERS, VALID_TRIAGE_PROVIDERS, VALID_VERIFIER_PROVIDERS, resolveOpenAiCompatibleEndpoint } from "./config.mjs";
 import { TruegroundError } from "./store.mjs";
 
 const DEFAULT_TIMEOUT_MS = 180_000;
@@ -34,6 +34,19 @@ export const BLIND_SCHEMA = {
     would_change_if: { type: "string" },
     key_assumptions: { type: "array", items: { type: "string" } },
     questions_to_test: { type: "array", items: { type: "string" } }
+  }
+};
+
+export const TRIAGE_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["tier", "risk_score", "needs_web_check", "needs_workspace_check", "reason"],
+  properties: {
+    tier: { type: "string", enum: ["skip", "fast", "deep"] },
+    risk_score: { type: "integer", minimum: 0, maximum: 10 },
+    needs_web_check: { type: "boolean" },
+    needs_workspace_check: { type: "boolean" },
+    reason: { type: "string" }
   }
 };
 
@@ -506,11 +519,17 @@ export function detectProviders(config = null) {
   const verEp = config?.verifier?.base_url
     ? resolveOpenAiCompatibleEndpoint({ baseUrl: config.verifier.base_url, apiKeyEnv: config.verifier.api_key_env })
     : null;
+  const triEp = config?.triage?.base_url
+    ? resolveOpenAiCompatibleEndpoint({ baseUrl: config.triage.base_url, apiKeyEnv: config.triage.api_key_env })
+    : null;
   const envEp = process.env.TRUEGROUND_REVIEWER_BASE_URL
     ? resolveOpenAiCompatibleEndpoint({ baseUrl: process.env.TRUEGROUND_REVIEWER_BASE_URL, apiKeyEnv: process.env.TRUEGROUND_REVIEWER_API_KEY_ENV || null })
     : null;
+  const envTriEp = process.env.TRUEGROUND_TRIAGE_BASE_URL
+    ? resolveOpenAiCompatibleEndpoint({ baseUrl: process.env.TRUEGROUND_TRIAGE_BASE_URL, apiKeyEnv: process.env.TRUEGROUND_TRIAGE_API_KEY_ENV || null })
+    : null;
   const customReady = (ep) => Boolean(ep && (!ep.requiresKey || ep.apiKey));
-  const hasCustomReady = customReady(revEp) || customReady(verEp) || customReady(envEp);
+  const hasCustomReady = customReady(revEp) || customReady(verEp) || customReady(triEp) || customReady(envEp) || customReady(envTriEp);
   const hasDefaultCloudKey = Boolean(process.env.OPENAI_API_KEY || process.env.OPENROUTER_API_KEY);
   const openaiCompatReady = Boolean(hasCustomReady || hasDefaultCloudKey);
   return {
@@ -762,7 +781,7 @@ export function runGeminiAgent({
 
     const args = [
       ...entry.prefixArgs,
-      "-p", "",
+      "-p", "Follow the instructions provided on stdin and return ONLY raw valid JSON.",
       "--approval-mode", "plan",
       "--skip-trust",
       "-o", "json"
@@ -1349,7 +1368,7 @@ export function runOpenAiCompatibleAgent({
 
   const reqPayload = {
     url: `${resolvedBase}/chat/completions`,
-    keyEnv: apiKey ? resolvedKeyEnv : null,
+    keyEnv: ep.apiKey ? resolvedKeyEnv : null,
     timeoutMs,
     body: {
       model: model || "gpt-6.2-sol",
@@ -1417,9 +1436,56 @@ function dispatchProvider(provider, opts) {
   throw new TruegroundError("INVALID_PROVIDER", `Unsupported provider "${provider}".`, 2);
 }
 
+export function createTriageRuntime({
+  provider = "codex",
+  model = "gpt-6-luna",
+  reasoningEffort = null,
+  baseUrl = null,
+  apiKeyEnv = null,
+  fakeHandler = null
+} = {}) {
+  if (typeof fakeHandler === "function" || provider === "fake") {
+    const handler = fakeHandler || defaultFakeHandler;
+    return {
+      isFake: true,
+      providerId: provider === "fake" ? "fake" : provider,
+      model: model || "fake",
+      runTriage: (ctx) => ({
+        provider: provider === "fake" ? "fake" : provider,
+        model: model || "fake",
+        data: handler("triage", { ...ctx, provider, model }),
+        trace: { commands_run: [], commands_failed: [], web_searches: [] },
+        usage: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, cost_usd: 0 },
+        elapsed_ms: 1
+      })
+    };
+  }
+  if (!VALID_TRIAGE_PROVIDERS.has(provider) || provider === "none" || provider === "auto") {
+    throw new TruegroundError("INVALID_PROVIDER", `Unsupported triage provider "${provider}".`, 2);
+  }
+  return {
+    isFake: false,
+    providerId: provider,
+    model: model || "default",
+    runTriage: ({ prompt, timeoutMs = 25_000 }) =>
+      dispatchProvider(provider, {
+        prompt,
+        schema: TRIAGE_SCHEMA,
+        workspace: null,
+        blind: true,
+        web: false,
+        model,
+        reasoningEffort,
+        baseUrl,
+        apiKeyEnv,
+        timeoutMs
+      })
+  };
+}
+
 export function createRuntime({
   reviewerProvider = "codex",
-  reviewerModel = "gpt-6.3-astra",
+  reviewerModel = "gpt-6.2-sol",
   reviewerEffort = "medium",
   reviewerBaseUrl = null,
   reviewerApiKeyEnv = null,
@@ -1516,6 +1582,15 @@ export function createRuntime({
 }
 
 function defaultFakeHandler(step) {
+  if (step === "triage") {
+    return {
+      tier: "deep",
+      risk_score: 8,
+      needs_web_check: false,
+      needs_workspace_check: true,
+      reason: "Substantive turn forwarded for full review."
+    };
+  }
   if (step === "blind") {
     return {
       recommendation: "Validate key assumptions before expanding scope.",

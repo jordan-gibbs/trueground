@@ -26,7 +26,9 @@ import {
   parseGeminiListModelsOutput,
   parseOpencodeModelsOutput,
   parseOverseerList,
-  parsePiListModelsOutput
+  parsePiListModelsOutput,
+  pickTriageModel,
+  resolveTriageTarget
 } from "../src/catalog.mjs";
 import { getConfigPath, loadConfig, resetConfig, resolveOpenAiCompatibleEndpoint, saveConfig, setConfigKey } from "../src/config.mjs";
 import {
@@ -49,7 +51,7 @@ import { recordOwnerIntentEvent } from "../src/intent.mjs";
 import { estimateLandscapeSavings, lookupLandscapeEvidence, resolveLandscapeEndpoint } from "../src/landscape.mjs";
 import { handleMcpRequest } from "../src/mcp.mjs";
 import { buildCompactOntologyContext, recordLivingDecision, retireAxiom, upsertAxiom, upsertHypothesis } from "../src/ontology.mjs";
-import { extractVerifiedPartialCorrection, runReview } from "../src/review.mjs";
+import { extractVerifiedPartialCorrection, runPass0Triage, runReview } from "../src/review.mjs";
 import { createRuntime } from "../src/runtime.mjs";
 import { computeStats, formatStatsCard, formatStatsShare, sanitizeShareText } from "../src/stats.mjs";
 import { deriveSessionProjectId, loadProject, mutateProject, resolveStateAndProjectForCwd } from "../src/store.mjs";
@@ -3199,6 +3201,226 @@ test("24. v1.2.11 efficiency diet: cron auto-skip, Pass 3 clear discipline with 
     });
     assert.equal(goodMatch.cards.length, 1);
     assert.equal(goodMatch.cards[0].id, "c_parallel");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("25. v1.3.0 generalized Pass 0 triage across all providers, web-check override, fail-open safety, and balanced scout defaults", () => {
+  const tmp = makeTmpDir();
+  const stateDir = path.join(tmp, ".trueground");
+  const repoDir = path.join(tmp, "repo");
+  fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true });
+
+  try {
+    // 1. Default config uses balanced Sol scout, Sonnet judge, and auto Pass 0 triage with web-check override enabled
+    const defCfg = loadConfig(stateDir, { layered: false, includeEnv: false });
+    assert.equal(defCfg.reviewer.provider, "codex");
+    assert.equal(defCfg.reviewer.model, "gpt-6.2-sol");
+    assert.equal(defCfg.verifier.provider, "claude");
+    assert.equal(defCfg.verifier.model, "sonnet");
+    assert.equal(defCfg.triage.enabled, true);
+    assert.equal(defCfg.triage.provider, "auto");
+    assert.equal(defCfg.triage.min_risk_score, 7);
+    assert.equal(defCfg.triage.forward_on_web_check, true);
+
+    // 2. Generalized provider small-model auto-resolution across Codex, Claude, Gemini, Amp, OpenCode, Cline, OpenRouter, OpenAI, and custom local Ollama
+    assert.equal(pickTriageModel("codex"), "gpt-6-luna");
+    assert.equal(pickTriageModel("claude"), "haiku");
+    assert.equal(pickTriageModel("gemini"), "gemini-3.1-flash-lite");
+    assert.equal(pickTriageModel("amp"), "fast");
+    assert.equal(pickTriageModel("opencode"), "opencode/deepseek-v4.1-flash-free");
+    assert.equal(pickTriageModel("cline"), "deepseek/deepseek-v4.1-flash");
+    assert.equal(pickTriageModel("openai-compatible", { baseUrl: "https://api.openai.com/v1", env: { OPENAI_API_KEY: "k" } }), "gpt-6-luna");
+    assert.equal(pickTriageModel("openai-compatible", { baseUrl: "https://openrouter.ai/api/v1", env: { OPENROUTER_API_KEY: "k" } }), "deepseek/deepseek-v4.1-flash");
+    assert.equal(
+      pickTriageModel("openai-compatible", { baseUrl: "http://127.0.0.1:11434/v1", fallbackModel: "qwen4-local" }),
+      "qwen4-local",
+      "Custom local endpoints must never guess cloud model IDs like gpt-6-luna"
+    );
+    assert.equal(
+      pickTriageModel("openai-compatible", {
+        baseUrl: "http://127.0.0.1:11434/v1",
+        models: [{ id: "qwen4-72b" }, { id: "llama3.2-3b" }],
+        fallbackModel: "qwen4-72b"
+      }),
+      "llama3.2-3b",
+      "Custom local endpoint picks live small model when available in hydrated catalog"
+    );
+
+    const tCodex = resolveTriageTarget({ reviewer: { provider: "codex", model: "gpt-6.2-sol" }, triage: { enabled: true, provider: "auto" } });
+    assert.equal(tCodex.provider, "codex");
+    assert.equal(tCodex.model, "gpt-6-luna");
+    assert.equal(tCodex.reasoning_effort, "low");
+
+    const tClaude = resolveTriageTarget({ reviewer: { provider: "claude", model: "sonnet" }, triage: { enabled: true, provider: "auto" } });
+    assert.equal(tClaude.provider, "claude");
+    assert.equal(tClaude.model, "haiku");
+    assert.equal(tClaude.reasoning_effort, null);
+
+    const tGemini = resolveTriageTarget({ reviewer: { provider: "gemini", model: "auto" }, triage: { enabled: true, provider: "auto" } });
+    assert.equal(tGemini.provider, "gemini");
+    assert.equal(tGemini.model, "gemini-3.1-flash-lite");
+
+    const tExplicitCross = resolveTriageTarget({
+      reviewer: { provider: "claude", model: "sonnet" },
+      triage: { enabled: true, provider: "codex", model: "gpt-6-luna" }
+    });
+    assert.equal(tExplicitCross.provider, "codex");
+    assert.equal(tExplicitCross.model, "gpt-6-luna");
+    assert.equal(tExplicitCross.source, "explicit");
+
+    const tOllama = resolveTriageTarget({
+      reviewer: { provider: "openai-compatible", model: "qwen4", base_url: "http://127.0.0.1:11434/v1" },
+      triage: { enabled: true, provider: "auto" }
+    });
+    assert.equal(tOllama.provider, "openai-compatible");
+    assert.equal(tOllama.model, "qwen4");
+    assert.equal(tOllama.base_url, "http://127.0.0.1:11434/v1");
+
+    // 3. Config validation rejects invalid triage provider and out-of-range min_risk_score
+    assert.throws(() => setConfigKey(stateDir, "triage.provider", "invalid_prov"), { code: "INVALID_CONFIG" });
+    assert.throws(() => setConfigKey(stateDir, "triage.min_risk_score", "15"), { code: "INVALID_CONFIG" });
+
+    // 4. runPass0Triage decision logic: skip below threshold, forward >= threshold, web-check override even below threshold, and fail-open on error!
+    const lowSkip = runPass0Triage({
+      stateDir,
+      goal: "Rename helper variable",
+      proposal: "Renamed x to count in helper.",
+      fakeHandler: (step) => (step === "triage" ? { tier: "fast", risk_score: 4, needs_web_check: false, needs_workspace_check: true, reason: "Small rename." } : {})
+    });
+    assert.equal(lowSkip.action, "skip");
+    assert.equal(lowSkip.reason_code, "below_risk_threshold");
+
+    const webOverride = runPass0Triage({
+      stateDir,
+      goal: "Check library flag",
+      proposal: "The new flag defaults to true.",
+      fakeHandler: (step) => (step === "triage" ? { tier: "fast", risk_score: 5, needs_web_check: true, needs_workspace_check: false, reason: "External CLI flag claim." } : {})
+    });
+    assert.equal(webOverride.action, "forward");
+    assert.equal(webOverride.reason_code, "web_check_override");
+
+    const highFwd = runPass0Triage({
+      stateDir,
+      goal: "Ship pricing",
+      proposal: "Set price to $99/mo based on competitor benchmark.",
+      fakeHandler: (step) => (step === "triage" ? { tier: "deep", risk_score: 8, needs_web_check: true, needs_workspace_check: false, reason: "Pricing claim." } : {})
+    });
+    assert.equal(highFwd.action, "forward");
+    assert.equal(highFwd.reason_code, "score_above_threshold");
+
+    const failOpen = runPass0Triage({
+      stateDir,
+      goal: "Check auth",
+      proposal: "Auth refactored.",
+      fakeHandler: () => {
+        throw new Error("Triage CLI timed out");
+      }
+    });
+    assert.equal(failOpen.action, "forward");
+    assert.equal(failOpen.reason_code, "triage_error_fail_open");
+
+    // 5. End-to-end Stop hook integration: low-risk deciding turn skips full review, web-flagged turn forwards, explicit ship & explicit ask bypass Pass 0, and stats track triage savings!
+    let triageCalls = 0;
+    let investigateCalls = 0;
+    const substantiveBody = "Here is my architecture summary with a brief comparison of option A versus option B for the internal refactor. Because the module only updates local naming and preserves the existing interface, no external APIs or benchmarks are affected in this turn.";
+
+    handleUserPromptHook({ cwd: repoDir, session_id: "triage-s1", prompt: "Summarize the local naming refactor." }, { stateDir });
+    handleStopHook(
+      { cwd: repoDir, session_id: "triage-s1", last_assistant_message: substantiveBody },
+      {
+        stateDir,
+        fakeHandler: (step) => {
+          if (step === "triage") {
+            triageCalls += 1;
+            return { tier: "fast", risk_score: 4, needs_web_check: false, needs_workspace_check: false, reason: "Routine local explanation." };
+          }
+          if (step === "investigate") {
+            investigateCalls += 1;
+            return baseInvestigate();
+          }
+          return baseVerify();
+        }
+      }
+    );
+    assert.equal(triageCalls, 1);
+    assert.equal(investigateCalls, 0, "Low-risk turn with needs_web_check=false must skip Pass 2/3");
+
+    // Web-check flagged turn (score=5, needs_web_check=true) MUST forward to Pass 2!
+    handleUserPromptHook({ cwd: repoDir, session_id: "triage-s1", prompt: "Compare pricing of current hosted APIs." }, { stateDir });
+    handleStopHook(
+      { cwd: repoDir, session_id: "triage-s1", last_assistant_message: `${substantiveBody} Also compare pricing vs external providers.` },
+      {
+        stateDir,
+        fakeHandler: (step) => {
+          if (step === "triage") {
+            triageCalls += 1;
+            return { tier: "fast", risk_score: 5, needs_web_check: true, needs_workspace_check: false, reason: "External pricing needs web check." };
+          }
+          if (step === "investigate") {
+            investigateCalls += 1;
+            return baseInvestigate();
+          }
+          return baseVerify();
+        }
+      }
+    );
+    assert.equal(triageCalls, 2);
+    assert.equal(investigateCalls, 1, "needs_web_check=true must override low risk_score and run Pass 2");
+
+    // Explicit ship claim ("All tests pass and ready to ship.") bypasses Pass 0 and always runs full review!
+    handleStopHook(
+      { cwd: repoDir, session_id: "triage-s1", last_assistant_message: "All tests pass and ready to ship." },
+      {
+        stateDir,
+        fakeHandler: (step) => {
+          if (step === "triage") {
+            triageCalls += 1;
+            return { tier: "skip", risk_score: 1, needs_web_check: false, needs_workspace_check: false, reason: "Should not even be called." };
+          }
+          if (step === "investigate") {
+            investigateCalls += 1;
+            return baseInvestigate();
+          }
+          return baseVerify();
+        }
+      }
+    );
+    assert.equal(triageCalls, 2, "Explicit ship claim must bypass Pass 0 triage");
+    assert.equal(investigateCalls, 2);
+
+    // Stats card reports Pass 0 triage counts and web-check overrides
+    const stats = computeStats(stateDir);
+    assert.equal(stats.triage.turns_triaged, 2);
+    assert.equal(stats.triage.skipped, 1);
+    assert.equal(stats.triage.forwarded, 1);
+    assert.equal(stats.triage.web_overrides, 1);
+    const card = formatStatsCard(stats);
+    assert.ok(card.includes("Pass 0 risk triage:"));
+    assert.ok(card.includes("1/2 skipped (50%)"));
+    assert.ok(card.includes("1 web-check override(s)"));
+
+    // 6. CLI setup --triage flags persist cleanly
+    const fakeHome = path.join(tmp, "home");
+    fs.mkdirSync(fakeHome, { recursive: true });
+    const setupRes = spawnSync(
+      process.execPath,
+      [
+        CLI_PATH, "setup", "--non-interactive",
+        "--scope", "local", "--mode", "mcp", "--host", "claude",
+        "--workspace", repoDir,
+        "--reviewer", "gemini", "--verifier", "claude", "--verifier-model", "sonnet",
+        "--triage", "gemini", "--triage-model", "gemini-3.1-flash-lite", "--triage-min-score", "6",
+        "--json"
+      ],
+      { encoding: "utf8", env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome } }
+    );
+    assert.equal(setupRes.status, 0, setupRes.stderr);
+    const parsedSetup = JSON.parse(setupRes.stdout);
+    assert.equal(parsedSetup.config.triage.provider, "gemini");
+    assert.equal(parsedSetup.config.triage.model, "gemini-3.1-flash-lite");
+    assert.equal(parsedSetup.config.triage.min_risk_score, 6);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -1,7 +1,7 @@
 {
   "name": "trueground",
   "mcpName": "io.github.jordan-gibbs/trueground",
-  "version": "1.2.12",
+  "version": "1.3.0",
   "type": "module",
   "description": "Agentic oversight to prevent goal drift, stale information, and cognitive bias. Independent, read-only oversight, cross-vendor panels, live web checks, and local project memory for AI coding agents.",
   "homepage": "https://trueground.dev",
