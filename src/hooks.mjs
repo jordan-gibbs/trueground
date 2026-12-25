@@ -636,8 +636,11 @@ export function evaluateStopSignificance({
   const shortAssentReply = (text) =>
     /^(?:100%(?=$|[\s,.!?;:])|(?:yes|yeah|yep|yup|agreed|agree|i\s+agree|i'?m\s+in|approved?|confirmed|lgtm|definitely|absolutely|totally|for sure|sounds good|do it|do that|go for it|go ahead|let'?s\s+(?:do it|go)|ship it|makes sense|spot on|right call|good call)\b)/i.test(String(text || "").trim());
 
+  const explicitTruegroundAsk =
+    /\b(trueground\s+(this|that|it|my|the|our)|run\s+trueground|ask\s+trueground)\b/i.test(usr);
   const explicitAsk =
-    /\b(trueground\s+(this|that|it|my|the|our)|run\s+trueground|ask\s+trueground|challenge\s+(this|that|it|me|my)|audit\s+(this|that|it|my|the)|fact[- ]?check|push\s*back|adversarial\s+review|verify\s+(this|that|whether|my|the))\b/i.test(usr);
+    explicitTruegroundAsk ||
+    /\b(challenge\s+(this|that|it|me|my)|audit\s+(this|that|it|my|the)|fact[- ]?check|push\s*back|adversarial\s+review|verify\s+(this|that|whether|my|the))\b/i.test(usr);
   const explicitPivotOrAbandon =
     !isExploratoryQuestion(usr) &&
     /\b(my goal|pivot(?!\s+table)\b|change direction|scrap\s+(?:it|this|the\b)|kill\s+(?:it|this|the\b)|shelve\s+(?:it|this|the\b)|abandon\s+(?:it|this|the\b)|dead on arrival|doa|start over|just for fun|learn by building|don'?t care about|skip\s+.+\s+for now|forget about)\b/i.test(usr);
@@ -693,7 +696,7 @@ export function evaluateStopSignificance({
   }
 
   if (effLevel === "off") {
-    if (baseSig.reason === "explicit_owner_ask") return baseSig;
+    if (explicitTruegroundAsk) return baseSig;
     return { run: false, reason: "session_level_off", turnHash };
   }
 

@@ -2511,6 +2511,31 @@ test("21. v1.2.5 per-chat off/low/normal levels, turn+time drift cadence, fail-o
     );
     assert.equal(reviewCalls, 1);
 
+    // Ordinary verification/fact-check/audit prompts to the working agent MUST stay silent in OFF mode.
+    for (const ordinaryPrompt of [
+      "Please verify the fix.",
+      "Can you fact-check this paragraph?",
+      "Audit the code for errors.",
+      "Challenge this design."
+    ]) {
+      const offSig = evaluateStopSignificance({
+        latestUser: ordinaryPrompt,
+        latestAssistant: "Done.",
+        latestTurnTools: [],
+        level: "off"
+      });
+      assert.equal(offSig.run, false, `Expected off mode to stay silent on "${ordinaryPrompt}"`);
+      assert.equal(offSig.reason, "session_level_off");
+    }
+    const offExplicitTg = evaluateStopSignificance({
+      latestUser: "trueground this",
+      latestAssistant: "Done.",
+      latestTurnTools: [],
+      level: "off"
+    });
+    assert.equal(offExplicitTg.run, true);
+    assert.equal(offExplicitTg.reason, "explicit_owner_ask");
+
     // Explicit "trueground this" still runs on demand even inside a muted chat.
     handleUserPromptHook(
       { hookEventName: "PreInvocation", invocationNum: 0, conversationId: "chat-off", cwd: repoDir, lastUserInput: "Actually trueground this pricing plan." },
