@@ -63,7 +63,7 @@ function buildInvestigatePrompt({
     "- Claims and facts drift: verify concrete code, math, hardware, test, and benchmark claims directly against the workspace rather than trusting prose summaries.",
     "- World / knowledge drift: check external technical, scientific, pricing, library, and prior-art assumptions against current live reality.",
     workspace
-      ? `You are running directly inside the workspace (${workspace}). Use your native read-only tools (read files, grep, git status/diff/log, inspect tests and results) to verify EVERY material claim in the proposal and check for defects the builder missed or omitted.`
+      ? `You are running directly inside the workspace (${workspace}). Use your native read-only tools (read files, grep, git status/diff/log, inspect tests and results) to verify EVERY material claim in the proposal and check for defects the builder missed or omitted. If the assistant delegated work to subagents (whose individual Stop hooks are skipped by default), inspect the files those subagents created or modified directly in the workspace rather than trusting the summary.`
       : "No local workspace was attached; evaluate the proposal rigorously against the goal, intent, and ontology.",
     web
       ? "Live web search is ENABLED. Search in both directions (supporting and disconfirming) for authoritative primary docs, benchmarks, or superior existing alternatives."
@@ -86,7 +86,7 @@ function buildInvestigatePrompt({
     "   - retire_axioms: existing active_axioms that are now contradicted/obsolete (with replacement_statement + evidence).",
     "   - new_hypotheses: unverified claims/bets in the proposal that need falsifiable tests (with confirm_if, falsify_if, test_criteria).",
     "   - update_hypotheses: existing hypotheses now confirmed or falsified by observed evidence.",
-    "   - check_updates: persistent verification checks (passed/failed/unknown/waiting_on_owner/superseded) backed by concrete evidence. Mark an existing failed check 'passed' as soon as evidence proves it fixed; mark it 'waiting_on_owner' or 'superseded' if fixing it requires owner action or an approved document explicitly supersedes it.",
+    "   - check_updates: persistent verification checks (passed/failed/unknown/waiting_on_owner/superseded) backed by concrete evidence. Mark an existing failed check 'passed' as soon as evidence proves it fixed; mark it 'waiting_on_owner' or 'superseded' if fixing it requires owner action or an approved document explicitly supersedes it. When updating or closing an existing check from project_state.open_checks, reuse its exact stored 'applies_to' value verbatim and record the newly tested version or commit in 'observed'.",
     "   - reconsider_decisions: active living_decisions whose premises no longer hold.",
     "   - intent_updates: ONLY if literal owner messages in owner_messages explicitly establish, add, pivot, exempt, or revoke a project purpose; owner_quote MUST be copied VERBATIM from owner_messages (never paraphrase or quote the assistant).",
     "   - new_decisions: consequential architectural/technical decisions made or proposed in this turn (saved as draft for owner tracking).",

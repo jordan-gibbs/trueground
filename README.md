@@ -288,7 +288,11 @@ trueground config set reviewer.web true
 trueground config set overseer_strategy rotate
 trueground config set verifier.provider claude
 trueground config set hooks.block_on_minor false
-trueground config set hooks.isolate_by_session false  # set true to isolate separate chats inside a shared folder
+trueground config set hooks.default_level normal       # normal, low (periodic drift + ship gates), or off
+trueground config set hooks.low_every_n_turns 5        # in low mode: review every N significant turns
+trueground config set hooks.low_interval_minutes 15    # in low mode: or after N minutes of active work
+trueground config set hooks.skip_subagents true        # skip subagent Stop hooks; audit their work on main turns
+trueground config set hooks.isolate_by_session false   # set true to isolate separate chats inside a shared folder
 ```
 
 ## Optional Local Evidence Snapshots
@@ -311,10 +315,11 @@ Inspect projects, approve draft decisions, resolve alerts with inline notes, bro
 trueground ui
 ```
 
-## Opt Out or Uninstall Anytime
+## Opt Out, Dial Down, or Uninstall Anytime
 
+- **Per chat (inline):** type `trueground low` (or `turn trueground down`) to review only ship/commit claims, explicit asks, and periodic drift checks (every 5 significant turns or 15 minutes); type `trueground off` (or `mute trueground`) to mute a chat; type `trueground normal` (or `trueground on`) to restore active oversight.
 - **One folder:** create an empty `.trueground-ignore` file in that directory.
-- **One session:** set `TRUEGROUND_OFF=1`.
+- **One session:** set `TRUEGROUND_OFF=1` (or `TRUEGROUND_LEVEL=low`).
 - **Clean removal:** strips only Trueground's hooks, MCP entries, and `<!-- trueground:start/end -->` prompt blocks while preserving everything else:
 
 ```bash

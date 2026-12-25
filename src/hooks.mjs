@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { loadConfig } from "./config.mjs";
+import { VALID_HOOK_LEVELS, loadConfig } from "./config.mjs";
 import { runReview } from "./review.mjs";
 import {
   appendEventLog,
@@ -110,6 +110,106 @@ function extractAntigravityUserText(raw) {
   if (!s) return "";
   const m = s.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
   return (m ? m[1] : s).trim();
+}
+
+export function parseSessionLevelDirective(prompt) {
+  const raw = String(prompt || "").trim();
+  if (!raw || raw.length > 80 || raw.includes("?")) return null;
+  const clean = raw.replace(/[.!]+$/, "").trim();
+  if (/^(?:\/?trueground\s+(?:off|mute|pause|disable)|(?:turn\s+off|mute|pause|disable)\s+trueground)$/i.test(clean)) {
+    return "off";
+  }
+  if (/^(?:\/?trueground\s+(?:low|quiet|chill|light)|(?:turn|dial)\s+trueground\s+down)$/i.test(clean)) {
+    return "low";
+  }
+  if (/^(?:\/?trueground\s+(?:normal|on|unmute|resume|enable|default)|(?:turn\s+on|unmute|resume|enable)\s+trueground|turn\s+trueground\s+(?:back\s+)?up)$/i.test(clean)) {
+    return "normal";
+  }
+  return null;
+}
+
+function readTranscriptHead(transcriptPath, maxBytes = 32_768) {
+  const fd = fs.openSync(transcriptPath, "r");
+  try {
+    const buf = Buffer.alloc(maxBytes);
+    const bytesRead = fs.readSync(fd, buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead).toString("utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export function detectSubagentSession({
+  payload = {},
+  hookHost = "claude",
+  transcriptPath = null,
+  parsed = null,
+  authenticatedOwnerPrompts = [],
+  inlinePrompt = ""
+} = {}) {
+  const evName = String(payload?.hook_event_name || payload?.hookEventName || "").trim().toLowerCase();
+  if (evName === "subagentstop" || evName === "subagentstart") {
+    return { isSubagent: true, reason: "subagent_hook_event" };
+  }
+  if (
+    payload?.agent_id ||
+    payload?.agentId ||
+    payload?.agent_transcript_path ||
+    payload?.agentTranscriptPath ||
+    payload?.is_subagent === true ||
+    payload?.isSubagent === true ||
+    payload?.parent_session_id ||
+    payload?.parentSessionId ||
+    payload?.parent_conversation_id ||
+    payload?.parentConversationId
+  ) {
+    return { isSubagent: true, reason: "explicit_subagent_payload" };
+  }
+
+  // Fail-open positive heuristic for Antigravity subagents: require readable transcript head
+  // starting with a parent-dispatched SYSTEM_MESSAGE and zero explicit owner input.
+  if (hookHost === "antigravity") {
+    if (String(inlinePrompt || "").trim()) return { isSubagent: false, reason: "has_inline_owner_prompt" };
+    if (Array.isArray(authenticatedOwnerPrompts) && authenticatedOwnerPrompts.length > 0) {
+      return { isSubagent: false, reason: "has_authenticated_owner_prompt" };
+    }
+    if (parsed && Array.isArray(parsed.ownerMessages) && parsed.ownerMessages.length > 0) {
+      return { isSubagent: false, reason: "has_transcript_owner_messages" };
+    }
+    if (!transcriptPath || !fs.existsSync(transcriptPath)) {
+      return { isSubagent: false, reason: "ambiguous_missing_transcript" };
+    }
+    try {
+      const head = readTranscriptHead(transcriptPath, 32_768);
+      if (/"type"\s*:\s*"USER_INPUT"/.test(head) && /"source"\s*:\s*"USER_EXPLICIT"/.test(head)) {
+        return { isSubagent: false, reason: "head_has_explicit_user" };
+      }
+      for (const line of head.split(/\r?\n/)) {
+        const trimmed = line.replace(/^\uFEFF/, "").trim();
+        if (!trimmed.startsWith("{")) continue;
+        let firstObj;
+        try {
+          firstObj = JSON.parse(trimmed);
+        } catch {
+          break;
+        }
+        if (
+          firstObj &&
+          firstObj.type === "SYSTEM_MESSAGE" &&
+          firstObj.source === "SYSTEM" &&
+          typeof firstObj.content === "string" &&
+          /\[Message\]\s+timestamp=.*?\bsender=/i.test(firstObj.content)
+        ) {
+          return { isSubagent: true, reason: "antigravity_parent_dispatched_transcript" };
+        }
+        break;
+      }
+    } catch {
+      return { isSubagent: false, reason: "ambiguous_unreadable_transcript" };
+    }
+  }
+
+  return { isSubagent: false, reason: "main_or_ambiguous_session" };
 }
 
 export function isTrivialReadOnlyCommand(cmd) {
@@ -463,7 +563,11 @@ export function evaluateStopSignificance({
   projectDoc = null,
   sessionId = "default",
   stopHookActive = false,
-  skipBlindDefault = true
+  skipBlindDefault = true,
+  level = "normal",
+  lowEveryNTurns = 5,
+  lowIntervalMinutes = 15,
+  nowMs = Date.now()
 }) {
   if (stopHookActive) {
     return { run: false, reason: "stop_hook_active_loop_guard" };
@@ -475,6 +579,8 @@ export function evaluateStopSignificance({
   }
 
   const sessMeta = getSessionMeta(projectDoc, sessionId);
+  const rawLevel = String(level || "normal").trim().toLowerCase();
+  const effLevel = VALID_HOOK_LEVELS.has(rawLevel) ? rawLevel : "normal";
   const turnHash = shortHash(
     `${usr.slice(-400)}|${ast.slice(-4000)}|${latestTurnTools
       .map((t) => `${t.name}:${t.fullCommand || t.target}:${t.errored ? "err" : (t.completed === false ? "pending" : "ok")}`)
@@ -528,7 +634,7 @@ export function evaluateStopSignificance({
     /(?:\$|€|£)\d+(?:,\d{3})*(?:\.\d+)?(?:\s*(?:\/|\s+per\s+)\s*(?:mo|month|yr|year|seat|user|1k|m|query|token))?/i.test(text) ||
     /\b\d+(?:,\d{3})*(?:\.\d+)?\s*(?:(?:usd|dollars?|bucks?)\b|(?:\/|\s+per\s+)(?:mo|month|yr|year|seat|user)\b)/i.test(text);
   const shortAssentReply = (text) =>
-    /^(?:100%(?=$|[\s,.!?;:])|(?:yes|yeah|yep|yup|agreed|agree|definitely|absolutely|totally|for sure|sounds good|do it|go for it|let'?s do it|makes sense|spot on|right call|good call)\b)/i.test(String(text || "").trim());
+    /^(?:100%(?=$|[\s,.!?;:])|(?:yes|yeah|yep|yup|agreed|agree|i\s+agree|i'?m\s+in|approved?|confirmed|lgtm|definitely|absolutely|totally|for sure|sounds good|do it|do that|go for it|go ahead|let'?s\s+(?:do it|go)|ship it|makes sense|spot on|right call|good call)\b)/i.test(String(text || "").trim());
 
   const explicitAsk =
     /\b(trueground\s+(this|that|it|my|the|our)|run\s+trueground|ask\s+trueground|challenge\s+(this|that|it|me|my)|audit\s+(this|that|it|my|the)|fact[- ]?check|push\s*back|adversarial\s+review|verify\s+(this|that|whether|my|the))\b/i.test(usr);
@@ -563,32 +669,57 @@ export function evaluateStopSignificance({
     !isPureClarifyingQuestion(ast) &&
     (directionalDecisionCall(ast) || (directionalDecisionCall(usr) && shortAssentReply(ast)));
 
+  let baseSig = null;
   if (explicitAsk) {
-    return { run: true, phase: claimingDone ? "committing" : "deciding", skipBlind: false, reason: "explicit_owner_ask", turnHash };
-  }
-  if (explicitCompletionClaim) {
-    return { run: true, phase: "committing", skipBlind: skipBlindDefault, reason: "explicit_completion_claim", turnHash };
-  }
-  if (claimingDone && (mutatedFiles.length > 0 || ranExec.length > 0 || hasFailedChecks)) {
-    return { run: true, phase: "committing", skipBlind: skipBlindDefault, reason: "milestone_or_code_completion", turnHash };
-  }
-  if (mutatedFiles.length > 0 || ranExec.length > 0) {
-    return { run: true, phase: "deciding", skipBlind: skipBlindDefault, reason: "workspace_modification_or_exec", turnHash };
-  }
-  if (substantiveAdvice) {
-    return { run: true, phase: "deciding", skipBlind: skipBlindDefault, reason: "substantive_plan_or_claim", turnHash };
-  }
-  if (shortDecisionOrEndorsement) {
-    return { run: true, phase: "deciding", skipBlind: skipBlindDefault, reason: "short_decision_or_endorsement", turnHash };
-  }
-  if ((hasFailedChecks || awaitingRecheck) && ast.length >= 120) {
-    return { run: true, phase: "committing", skipBlind: skipBlindDefault, reason: "unresolved_failed_checks", turnHash };
-  }
-  if (ownerIntentShift) {
-    return { run: true, phase: "deciding", skipBlind: skipBlindDefault, reason: "owner_intent_shift", turnHash };
+    baseSig = { run: true, phase: claimingDone ? "committing" : "deciding", skipBlind: false, reason: "explicit_owner_ask", turnHash };
+  } else if (explicitCompletionClaim) {
+    baseSig = { run: true, phase: "committing", skipBlind: skipBlindDefault, reason: "explicit_completion_claim", turnHash };
+  } else if (claimingDone && (mutatedFiles.length > 0 || ranExec.length > 0 || hasFailedChecks)) {
+    baseSig = { run: true, phase: "committing", skipBlind: skipBlindDefault, reason: "milestone_or_code_completion", turnHash };
+  } else if (mutatedFiles.length > 0 || ranExec.length > 0) {
+    baseSig = { run: true, phase: "deciding", skipBlind: skipBlindDefault, reason: "workspace_modification_or_exec", turnHash };
+  } else if (substantiveAdvice) {
+    baseSig = { run: true, phase: "deciding", skipBlind: skipBlindDefault, reason: "substantive_plan_or_claim", turnHash };
+  } else if (shortDecisionOrEndorsement) {
+    baseSig = { run: true, phase: "deciding", skipBlind: skipBlindDefault, reason: "short_decision_or_endorsement", turnHash };
+  } else if ((hasFailedChecks || awaitingRecheck) && ast.length >= 120) {
+    baseSig = { run: true, phase: "committing", skipBlind: skipBlindDefault, reason: "unresolved_failed_checks", turnHash };
+  } else if (ownerIntentShift) {
+    baseSig = { run: true, phase: "deciding", skipBlind: skipBlindDefault, reason: "owner_intent_shift", turnHash };
   }
 
-  return { run: false, reason: "routine_turn", turnHash };
+  if (!baseSig) {
+    return { run: false, reason: "routine_turn", turnHash };
+  }
+
+  if (effLevel === "off") {
+    if (baseSig.reason === "explicit_owner_ask") return baseSig;
+    return { run: false, reason: "session_level_off", turnHash };
+  }
+
+  if (effLevel === "low") {
+    if (baseSig.reason === "explicit_owner_ask" || baseSig.reason === "explicit_completion_claim") {
+      return baseSig;
+    }
+    const maxTurns = Number.isFinite(Number(lowEveryNTurns)) ? Math.max(0, Number(lowEveryNTurns)) : 5;
+    const maxMins = Number.isFinite(Number(lowIntervalMinutes)) ? Math.max(0, Number(lowIntervalMinutes)) : 15;
+    const prevSkipped = Number(sessMeta.low_skipped_turns || 0);
+    const nextCount = prevSkipped + 1;
+    const anchorIso = sessMeta.last_review_at || sessMeta.low_window_started_at || null;
+    const anchorMs = anchorIso ? Date.parse(anchorIso) : 0;
+    const turnDue = maxTurns > 0 && nextCount >= maxTurns;
+    const timeDue = maxMins > 0 && anchorMs > 0 && (nowMs - anchorMs) >= maxMins * 60_000;
+    if (turnDue || timeDue) {
+      return {
+        ...baseSig,
+        reason: timeDue && !turnDue ? "low_cadence_time_drift" : "low_cadence_turn_drift",
+        underlyingReason: baseSig.reason
+      };
+    }
+    return { run: false, reason: "low_cadence_deferred", countForCadence: true, underlyingReason: baseSig.reason, turnHash };
+  }
+
+  return baseSig;
 }
 
 export function handleUserPromptHook(payload = {}, { stateDir = null, host = null, now = nowIso } = {}) {
@@ -604,10 +735,19 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, host = nul
   const prompt = rawPrompt.trim();
   if (!prompt || isSystemWrapperPrompt(prompt)) return hookHost === "cursor" ? { continue: true } : {};
 
+  const preCfg = loadConfig(stateDir || null, { cwd: stateDir ? null : cwd });
+  if (preCfg.hooks?.enabled === false) return hookHost === "cursor" ? { continue: true } : {};
+  if (preCfg.hooks?.skip_subagents !== false && detectSubagentSession({ payload, hookHost, inlinePrompt: prompt }).isSubagent) {
+    return hookHost === "cursor" ? { continue: true } : {};
+  }
+
   const sid = resolvePayloadSessionId(payload);
   const resolved = resolveStateAndProjectForCwd(cwd, stateDir, sid, (sd) => loadConfig(sd));
   const cfg = loadConfig(resolved.stateDir);
   if (cfg.hooks?.enabled === false) return hookHost === "cursor" ? { continue: true } : {};
+
+  const levelDirective = parseSessionLevelDirective(prompt);
+  const directiveHash = levelDirective ? shortHash(prompt.slice(-500)) : null;
 
   let pendingOpp = null;
   let pendingPartial = null;
@@ -624,7 +764,7 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, host = nul
         lastEntry.source === "user_prompt_hook" &&
         String(lastEntry.session_id || "default") === sid &&
         lastEntry.text === clipped;
-      if (!duplicatePrompt) {
+      if (!duplicatePrompt && !levelDirective) {
         d.conversation_log.push({
           role: "owner",
           source: "user_prompt_hook",
@@ -636,7 +776,18 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, host = nul
       if (d.conversation_log.length > 80) {
         d.conversation_log = d.conversation_log.slice(-80);
       }
-      if (d.hook_meta?.sessions?.[sid]) {
+      if (!d.hook_meta || typeof d.hook_meta !== "object") d.hook_meta = {};
+      if (!d.hook_meta.sessions || typeof d.hook_meta.sessions !== "object") d.hook_meta.sessions = {};
+      if (levelDirective) {
+        d.hook_meta.sessions[sid] = {
+          ...(d.hook_meta.sessions[sid] || {}),
+          level: levelDirective,
+          low_skipped_turns: 0,
+          low_window_started_at: now(),
+          last_directive_prompt_hash: directiveHash,
+          consecutive_blocks: 0
+        };
+      } else if (d.hook_meta.sessions[sid]) {
         d.hook_meta.sessions[sid].consecutive_blocks = 0;
         if (d.hook_meta.sessions[sid].pending_opportunity) {
           pendingOpp = d.hook_meta.sessions[sid].pending_opportunity;
@@ -652,12 +803,42 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, host = nul
     { workspace: resolved.workspace, now }
   );
 
+  const sessMeta = getSessionMeta(doc, sid);
+  const rawLevel = String(sessMeta.level || cfg.hooks?.default_level || "normal").trim().toLowerCase();
+  const effectiveLevel = VALID_HOOK_LEVELS.has(rawLevel) ? rawLevel : "normal";
+
+  if (levelDirective) {
+    const lowTurns = Number.isFinite(Number(cfg.hooks?.low_every_n_turns)) ? Number(cfg.hooks.low_every_n_turns) : 5;
+    const lowMins = Number.isFinite(Number(cfg.hooks?.low_interval_minutes)) ? Number(cfg.hooks.low_interval_minutes) : 15;
+    const desc =
+      levelDirective === "off"
+        ? `off (automatic reviews muted for this chat; say "trueground normal", "trueground low", or "trueground this" anytime)`
+        : levelDirective === "low"
+          ? `low (reviews on explicit asks, ship/commit claims, or every ${lowTurns} significant turns / ${lowMins} min)`
+          : "normal (active oversight on significant turns)";
+    const directiveMsg = `[Trueground mode for this chat set to: ${desc}. Acknowledge briefly to the user.]`;
+    if (hookHost === "antigravity") {
+      return { injectSteps: [{ systemMessage: { systemMessage: directiveMsg } }] };
+    }
+    if (hookHost === "cursor") {
+      return { continue: true, agent_message: directiveMsg };
+    }
+    if (hookHost === "gemini") {
+      return { hookSpecificOutput: { hookEventName: "BeforeAgent", additionalContext: directiveMsg } };
+    }
+    return { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: directiveMsg } };
+  }
+
+  if (effectiveLevel === "off") {
+    return hookHost === "cursor" ? { continue: true } : {};
+  }
+
   const openChallenges = (doc.inbox || []).filter((i) => i.status === "open");
   const failedChecks = (doc.checks || []).filter((c) => c.status === "failed");
   const reconsiderDecs = (doc.ontology?.decisions || []).filter((d) => d.status === "reconsider");
   const openHypotheses = (doc.ontology?.hypotheses || []).filter((h) => h.status === "open" || h.status === "testing");
   const activePurposes = doc.intent?.active_purposes || [];
-  const lastErr = getSessionMeta(doc, sid).last_error || null;
+  const lastErr = sessMeta.last_error || null;
 
   if (
     openChallenges.length === 0 &&
@@ -842,6 +1023,29 @@ export function handleStopHook(payload = {}, { stateDir = null, host = null, fak
   if (shouldBypassHooks(cwd)) return {};
 
   const sid = resolvePayloadSessionId(payload);
+  const preCfg = loadConfig(stateDir || null, { cwd: stateDir ? null : cwd });
+  if (preCfg.hooks?.enabled === false) return {};
+
+  const transcriptPath = payload.transcript_path || payload.transcriptPath || null;
+  const parsed = parseClaudeTranscript(transcriptPath);
+  const rawInlinePrompt = hookHost === "antigravity"
+    ? extractAntigravityUserText(payload.prompt || payload.lastUserInput || "")
+    : (typeof payload.prompt === "string" ? payload.prompt.trim() : "");
+  const inlinePrompt = rawInlinePrompt && !isSystemWrapperPrompt(rawInlinePrompt) ? rawInlinePrompt : "";
+
+  // Check subagent skip BEFORE pinning/creating a session project file so subagents leave zero state clutter.
+  if (preCfg.hooks?.skip_subagents !== false) {
+    const subCheck = detectSubagentSession({
+      payload,
+      hookHost,
+      transcriptPath,
+      parsed,
+      authenticatedOwnerPrompts: [],
+      inlinePrompt
+    });
+    if (subCheck.isSubagent) return {};
+  }
+
   const resolved = resolveStateAndProjectForCwd(cwd, stateDir, sid, (sd) => loadConfig(sd));
   const cfg = loadConfig(resolved.stateDir);
   if (cfg.hooks?.enabled === false) return {};
@@ -877,20 +1081,37 @@ export function handleStopHook(payload = {}, { stateDir = null, host = null, fak
     return {};
   }
 
-  const transcriptPath = payload.transcript_path || payload.transcriptPath || null;
-  const parsed = parseClaudeTranscript(transcriptPath);
   const authenticatedOwnerPrompts = (existingDoc.conversation_log || [])
     .filter((e) => e.role === "owner" && e.source === "user_prompt_hook" && String(e.session_id || "default") === sid && e.text)
     .map((e) => e.text)
     .slice(-15);
-  const rawInlinePrompt = hookHost === "antigravity"
-    ? extractAntigravityUserText(payload.prompt || payload.lastUserInput || "")
-    : (typeof payload.prompt === "string" ? payload.prompt.trim() : "");
-  const inlinePrompt = rawInlinePrompt && !isSystemWrapperPrompt(rawInlinePrompt) ? rawInlinePrompt : "";
+  const rawLatestOwner = inlinePrompt || parsed.latestUser || authenticatedOwnerPrompts[authenticatedOwnerPrompts.length - 1] || "";
   const latestUser = authenticatedOwnerPrompts[authenticatedOwnerPrompts.length - 1] || parsed.latestUser || inlinePrompt || "";
 
-  // Cross-host repeat-block loop guard (protects Gemini AfterAgent and other hosts that omit stop_hook_active).
+  // Handle inline mode directives cleanly even on Stop-only hosts (e.g. Codex CLI) and never review mode-switch acks.
   const prevMeta = getSessionMeta(existingDoc, sid);
+  const stopDirective = parseSessionLevelDirective(rawLatestOwner);
+  if (stopDirective) {
+    const dirHash = shortHash(rawLatestOwner.slice(-500));
+    if (prevMeta.last_directive_prompt_hash !== dirHash || prevMeta.level !== stopDirective) {
+      mutateProject(
+        resolved.stateDir,
+        resolved.projectId,
+        (d) =>
+          setSessionMeta(d, {
+            level: stopDirective,
+            low_skipped_turns: 0,
+            low_window_started_at: now(),
+            last_directive_prompt_hash: dirHash,
+            consecutive_blocks: 0
+          }),
+        { workspace: resolved.workspace, now }
+      );
+    }
+    return {};
+  }
+
+  // Cross-host repeat-block loop guard (protects Gemini AfterAgent and other hosts that omit stop_hook_active).
   const promptHash = shortHash(latestUser.slice(-500));
   const lastBlockMs = prevMeta.last_block_at ? Date.parse(prevMeta.last_block_at) : 0;
   const nowMs = Date.parse(now()) || Date.now();
@@ -913,6 +1134,9 @@ export function handleStopHook(payload = {}, { stateDir = null, host = null, fak
   const fullAssistant = parsed.latestAssistant || fallbackAssistant;
   const finalAssistant = parsed.finalAssistantText || fallbackAssistant;
 
+  const rawLevel = String(prevMeta.level || cfg.hooks?.default_level || "normal").trim().toLowerCase();
+  const effectiveLevel = VALID_HOOK_LEVELS.has(rawLevel) ? rawLevel : "normal";
+
   const sig = evaluateStopSignificance({
     latestUser,
     latestAssistant: finalAssistant || fullAssistant,
@@ -920,10 +1144,27 @@ export function handleStopHook(payload = {}, { stateDir = null, host = null, fak
     projectDoc: existingDoc,
     sessionId: sid,
     stopHookActive: loopActive,
-    skipBlindDefault: cfg.hooks?.skip_blind_on_stop !== false
+    skipBlindDefault: cfg.hooks?.skip_blind_on_stop !== false,
+    level: effectiveLevel,
+    lowEveryNTurns: cfg.hooks?.low_every_n_turns ?? 5,
+    lowIntervalMinutes: cfg.hooks?.low_interval_minutes ?? 15,
+    nowMs
   });
 
   if (!sig.run) {
+    if (sig.countForCadence && prevMeta.last_cadence_hash !== sig.turnHash) {
+      mutateProject(
+        resolved.stateDir,
+        resolved.projectId,
+        (d) =>
+          setSessionMeta(d, {
+            low_skipped_turns: Number(prevMeta.low_skipped_turns || 0) + 1,
+            last_cadence_hash: sig.turnHash,
+            ...(!prevMeta.last_review_at && !prevMeta.low_window_started_at ? { low_window_started_at: now() } : {})
+          }),
+        { workspace: resolved.workspace, now }
+      );
+    }
     return {};
   }
 
@@ -998,7 +1239,7 @@ export function handleStopHook(payload = {}, { stateDir = null, host = null, fak
       ((receipt.ontology_delta?.checks_failed?.length || 0) > 0 || verifierMissedSubstantiated)) ||
     verifierMissedSubstantiated;
 
-  const oppText = !shouldBlock && typeof receipt.opportunity === "string" ? receipt.opportunity.trim() : "";
+  const oppText = !shouldBlock && effectiveLevel !== "low" && typeof receipt.opportunity === "string" ? receipt.opportunity.trim() : "";
   const nextPendingOpp = oppText.length >= 12 ? { rev: receipt.revision, text: oppText.slice(0, 420), at: now() } : null;
   const partialCorr = !shouldBlock && receipt.route === "open_question" && receipt.partial_correction?.text
     ? {
@@ -1011,18 +1252,23 @@ export function handleStopHook(payload = {}, { stateDir = null, host = null, fak
       }
     : null;
 
+  const reviewDoneAt = now();
   mutateProject(
     resolved.stateDir,
     resolved.projectId,
     (d) =>
       setSessionMeta(d, {
         last_reviewed_hash: sig.turnHash,
+        last_cadence_hash: sig.turnHash,
+        last_review_at: reviewDoneAt,
+        low_window_started_at: reviewDoneAt,
+        low_skipped_turns: 0,
         awaiting_recheck: false,
         last_error: receipt.verifier_error || null,
         pending_opportunity: nextPendingOpp,
         pending_partial: partialCorr,
         consecutive_blocks: shouldBlock ? Number(prevMeta.consecutive_blocks || 0) + 1 : 0,
-        ...(shouldBlock ? { last_block_at: now(), last_blocked_prompt_hash: promptHash } : {})
+        ...(shouldBlock ? { last_block_at: reviewDoneAt, last_blocked_prompt_hash: promptHash } : {})
       }),
     { workspace: resolved.workspace, now }
   );

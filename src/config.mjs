@@ -40,6 +40,7 @@ export const VALID_VERIFIER_PROVIDERS = new Set([
 export const VALID_MODES = new Set(["hooks+mcp", "prompt+mcp", "mcp"]);
 export const VALID_SCOPES = new Set(["global", "local"]);
 export const VALID_OVERSEER_STRATEGIES = new Set(["all", "rotate"]);
+export const VALID_HOOK_LEVELS = new Set(["off", "low", "normal"]);
 
 const TRUSTED_OPENAI_HOSTS = new Set(["api.openai.com"]);
 const TRUSTED_OPENROUTER_HOSTS = new Set(["openrouter.ai"]);
@@ -112,6 +113,10 @@ export function defaultConfig() {
     },
     hooks: {
       enabled: true,
+      default_level: "normal",
+      low_every_n_turns: 5,
+      low_interval_minutes: 15,
+      skip_subagents: true,
       block_on_minor: false,
       require_clear_on_commit: true,
       skip_blind_on_stop: true,
@@ -208,6 +213,12 @@ function applyEnvOverrides(cfg, env = process.env) {
   }
 
   if (env.TRUEGROUND_EVIDENCE_DIR) out.evidence_dir = path.resolve(env.TRUEGROUND_EVIDENCE_DIR);
+  if (env.TRUEGROUND_LEVEL) {
+    const lvl = String(env.TRUEGROUND_LEVEL).trim().toLowerCase();
+    if (VALID_HOOK_LEVELS.has(lvl)) out.hooks.default_level = lvl;
+  }
+  const skipSubagents = parseBoolEnv(env.TRUEGROUND_SKIP_SUBAGENTS);
+  if (skipSubagents !== undefined) out.hooks.skip_subagents = skipSubagents;
   const isolateSession = parseBoolEnv(env.TRUEGROUND_ISOLATE_BY_SESSION);
   if (isolateSession !== undefined) out.hooks.isolate_by_session = isolateSession;
   const landscapeEnabled = parseBoolEnv(env.TRUEGROUND_LANDSCAPE_ENABLED);
@@ -301,6 +312,14 @@ export function validateConfig(cfg) {
         );
       }
     }
+  }
+  const hookLevel = String(cfg?.hooks?.default_level || "normal").trim().toLowerCase();
+  if (!VALID_HOOK_LEVELS.has(hookLevel)) {
+    throw new TruegroundError(
+      "INVALID_CONFIG",
+      `Unsupported hooks.default_level "${hookLevel}". Supported: ${Array.from(VALID_HOOK_LEVELS).join(", ")}.`,
+      2
+    );
   }
   return cfg;
 }

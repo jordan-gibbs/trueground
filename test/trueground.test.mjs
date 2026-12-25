@@ -30,6 +30,7 @@ import {
 } from "../src/catalog.mjs";
 import { getConfigPath, loadConfig, resetConfig, resolveOpenAiCompatibleEndpoint, saveConfig, setConfigKey } from "../src/config.mjs";
 import {
+  detectSubagentSession,
   evaluateStopSignificance,
   formatBlockReason,
   handleStopHook,
@@ -38,6 +39,7 @@ import {
   isTrivialReadOnlyCommand,
   parseAntigravityTranscript,
   parseClaudeTranscript,
+  parseSessionLevelDirective,
   redactSensitiveText,
   shouldBypassHooks
 } from "../src/hooks.mjs";
@@ -2424,6 +2426,222 @@ test("20. v1.2.3 anti-sycophancy routing: zero-floor short decisions, deciding p
     setConfigKey(stateDir, "hooks.isolate_by_session", "false");
     const revertedA = resolveStateAndProjectForCwd(repoDir, stateDir, "conv-falconet", (sd) => loadConfig(sd));
     assert.equal(revertedA.projectId, beforeIsoA.projectId);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("21. v1.2.5 per-chat off/low/normal levels, turn+time drift cadence, fail-open subagent skip, and expanded assent", () => {
+  const tmp = makeTmpDir();
+  const stateDir = path.join(tmp, ".trueground");
+  const repoDir = path.join(tmp, "levels-repo");
+  fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true });
+
+  try {
+    setConfigKey(stateDir, "hooks.isolate_by_session", "false");
+    setConfigKey(stateDir, "hooks.default_level", "normal");
+    setConfigKey(stateDir, "hooks.low_every_n_turns", "3");
+    setConfigKey(stateDir, "hooks.low_interval_minutes", "15");
+    setConfigKey(stateDir, "hooks.skip_subagents", "true");
+    assert.throws(() => setConfigKey(stateDir, "hooks.default_level", "ultra"), { code: "INVALID_CONFIG" });
+
+    // 1. Expanded assent vocabulary (rev 4 fix): "I agree.", "Approved.", "Confirmed.", "LGTM" on non-symbol pricing.
+    for (const reply of ["I agree.", "Approved.", "Confirmed.", "LGTM", "Yes."]) {
+      const sig = evaluateStopSignificance({
+        latestUser: "Should we launch at 49/month?",
+        latestAssistant: reply,
+        latestTurnTools: []
+      });
+      assert.equal(sig.run, true, `Expected deciding trigger for "${reply}"`);
+      assert.equal(sig.phase, "deciding");
+      assert.equal(sig.reason, "short_decision_or_endorsement");
+    }
+
+    // 2. Inline level directive parser accepts standalone commands and ignores prose discussions/questions.
+    assert.equal(parseSessionLevelDirective("trueground off"), "off");
+    assert.equal(parseSessionLevelDirective("/trueground off"), "off");
+    assert.equal(parseSessionLevelDirective("mute trueground"), "off");
+    assert.equal(parseSessionLevelDirective("trueground low"), "low");
+    assert.equal(parseSessionLevelDirective("turn trueground down"), "low");
+    assert.equal(parseSessionLevelDirective("trueground normal"), "normal");
+    assert.equal(parseSessionLevelDirective("trueground on"), "normal");
+    assert.equal(parseSessionLevelDirective("How does trueground off work?"), null);
+    assert.equal(parseSessionLevelDirective("I think we should add trueground low mode for chats."), null);
+
+    let clockMs = Date.parse("2026-12-25T12:00:00.000Z");
+    const fakeNow = () => new Date(clockMs).toISOString();
+    let reviewCalls = 0;
+    const clearFake = (step) => {
+      if (step === "investigate") {
+        reviewCalls += 1;
+        return baseInvestigate({ verdict: "clear", opportunity: "Optional strategic push that low mode should suppress." });
+      }
+      return baseVerify({ relation: "supports_builder" });
+    };
+
+    // 3. Per-chat OFF mode mutes one chat while leaving another chat active, still honoring explicit "trueground this".
+    const offPre = handleUserPromptHook(
+      { hookEventName: "PreInvocation", invocationNum: 0, conversationId: "chat-off", cwd: repoDir, lastUserInput: "trueground off" },
+      { stateDir, host: "antigravity", now: fakeNow }
+    );
+    assert.ok(offPre.injectSteps[0].systemMessage.systemMessage.includes("set to: off"));
+    // Mode-switch acknowledgment turn never triggers a review.
+    handleStopHook(
+      { hookEventName: "Stop", conversationId: "chat-off", cwd: repoDir, lastUserInput: "trueground off", last_assistant_message: "All tests pass and ready to ship.", terminationReason: "NO_TOOL_CALL", fullyIdle: true },
+      { stateDir, host: "antigravity", fakeHandler: clearFake, now: fakeNow }
+    );
+    assert.equal(reviewCalls, 0);
+
+    // Subsequent ship claim stays muted while OFF, and PreInvocation stays quiet.
+    const offPromptQuiet = handleUserPromptHook(
+      { hookEventName: "PreInvocation", invocationNum: 0, conversationId: "chat-off", cwd: repoDir, lastUserInput: "Ship it now." },
+      { stateDir, host: "antigravity", now: fakeNow }
+    );
+    assert.deepEqual(offPromptQuiet, {});
+    handleStopHook(
+      { hookEventName: "Stop", conversationId: "chat-off", cwd: repoDir, lastUserInput: "Ship it now.", last_assistant_message: "All tests pass and ready to ship.", terminationReason: "NO_TOOL_CALL", fullyIdle: true },
+      { stateDir, host: "antigravity", fakeHandler: clearFake, now: fakeNow }
+    );
+    assert.equal(reviewCalls, 0);
+
+    // Sibling chat in same repo is still NORMAL and reviews immediately.
+    handleStopHook(
+      { hookEventName: "Stop", conversationId: "chat-normal", cwd: repoDir, lastUserInput: "Check ship.", last_assistant_message: "All tests pass and ready to ship.", terminationReason: "NO_TOOL_CALL", fullyIdle: true },
+      { stateDir, host: "antigravity", fakeHandler: clearFake, now: fakeNow }
+    );
+    assert.equal(reviewCalls, 1);
+
+    // Explicit "trueground this" still runs on demand even inside a muted chat.
+    handleUserPromptHook(
+      { hookEventName: "PreInvocation", invocationNum: 0, conversationId: "chat-off", cwd: repoDir, lastUserInput: "Actually trueground this pricing plan." },
+      { stateDir, host: "antigravity", now: fakeNow }
+    );
+    handleStopHook(
+      { hookEventName: "Stop", conversationId: "chat-off", cwd: repoDir, lastUserInput: "Actually trueground this pricing plan.", last_assistant_message: "We should charge $49/mo.", terminationReason: "NO_TOOL_CALL", fullyIdle: true },
+      { stateDir, host: "antigravity", fakeHandler: clearFake, now: fakeNow }
+    );
+    assert.equal(reviewCalls, 2);
+
+    // 4. LOW mode: defers intermediate turns, fires on Nth significant turn (3) OR after M minutes (15) OR immediately on ship claim.
+    reviewCalls = 0;
+    const lowPre = handleUserPromptHook(
+      { hookEventName: "PreInvocation", invocationNum: 0, conversationId: "chat-low", cwd: repoDir, lastUserInput: "turn trueground down" },
+      { stateDir, host: "antigravity", now: fakeNow }
+    );
+    assert.ok(lowPre.injectSteps[0].systemMessage.systemMessage.includes("set to: low"));
+
+    // Routine turn does not advance cadence counter.
+    handleStopHook(
+      { hookEventName: "Stop", conversationId: "chat-low", cwd: repoDir, lastUserInput: "Thanks!", last_assistant_message: "You're welcome!", terminationReason: "NO_TOOL_CALL", fullyIdle: true },
+      { stateDir, host: "antigravity", fakeHandler: clearFake, now: fakeNow }
+    );
+    assert.equal(reviewCalls, 0);
+
+    // Significant turns 1 and 2 defer silently.
+    for (const n of [1, 2]) {
+      clockMs += 60_000;
+      handleUserPromptHook({ hookEventName: "PreInvocation", invocationNum: 0, conversationId: "chat-low", cwd: repoDir, lastUserInput: `Pricing turn ${n}` }, { stateDir, host: "antigravity", now: fakeNow });
+      handleStopHook(
+        { hookEventName: "Stop", conversationId: "chat-low", cwd: repoDir, lastUserInput: `Pricing turn ${n}`, last_assistant_message: `Yes, launch at $${40 + n}/mo`, terminationReason: "NO_TOOL_CALL", fullyIdle: true },
+        { stateDir, host: "antigravity", fakeHandler: clearFake, now: fakeNow }
+      );
+      assert.equal(reviewCalls, 0, `Turn ${n} in low mode should defer`);
+    }
+
+    // Significant turn 3 hits low_every_n_turns=3 -> runs drift check and suppresses optional strategic push on low!
+    clockMs += 60_000;
+    handleUserPromptHook({ hookEventName: "PreInvocation", invocationNum: 0, conversationId: "chat-low", cwd: repoDir, lastUserInput: "Pricing turn 3" }, { stateDir, host: "antigravity", now: fakeNow });
+    handleStopHook(
+      { hookEventName: "Stop", conversationId: "chat-low", cwd: repoDir, lastUserInput: "Pricing turn 3", last_assistant_message: "Yes, launch at $49/mo", terminationReason: "NO_TOOL_CALL", fullyIdle: true },
+      { stateDir, host: "antigravity", fakeHandler: clearFake, now: fakeNow }
+    );
+    assert.equal(reviewCalls, 1);
+    const afterLowOppCheck = handleUserPromptHook(
+      { hookEventName: "PreInvocation", invocationNum: 0, conversationId: "chat-low", cwd: repoDir, lastUserInput: "Next step" },
+      { stateDir, host: "antigravity", now: fakeNow }
+    );
+    assert.ok(!(afterLowOppCheck.injectSteps?.[0]?.systemMessage?.systemMessage || "").includes("Trueground strategic push"));
+
+    // Time-based drift check: 16 minutes later, the very first significant turn fires immediately (low_cadence_time_drift).
+    clockMs += 16 * 60_000;
+    handleUserPromptHook({ hookEventName: "PreInvocation", invocationNum: 0, conversationId: "chat-low", cwd: repoDir, lastUserInput: "Later pricing check" }, { stateDir, host: "antigravity", now: fakeNow });
+    handleStopHook(
+      { hookEventName: "Stop", conversationId: "chat-low", cwd: repoDir, lastUserInput: "Later pricing check", last_assistant_message: "Yes, launch at $59/mo", terminationReason: "NO_TOOL_CALL", fullyIdle: true },
+      { stateDir, host: "antigravity", fakeHandler: clearFake, now: fakeNow }
+    );
+    assert.equal(reviewCalls, 2);
+
+    // Explicit ship claim fires immediately in low mode even 1 minute after the last review (0 skipped turns).
+    clockMs += 60_000;
+    handleUserPromptHook({ hookEventName: "PreInvocation", invocationNum: 0, conversationId: "chat-low", cwd: repoDir, lastUserInput: "Ship v1" }, { stateDir, host: "antigravity", now: fakeNow });
+    handleStopHook(
+      { hookEventName: "Stop", conversationId: "chat-low", cwd: repoDir, lastUserInput: "Ship v1", last_assistant_message: "All tests pass and ready to ship.", terminationReason: "NO_TOOL_CALL", fullyIdle: true },
+      { stateDir, host: "antigravity", fakeHandler: clearFake, now: fakeNow }
+    );
+    assert.equal(reviewCalls, 3);
+
+    // Stop-only host (Codex CLI) inline directive switches session level directly in handleStopHook.
+    reviewCalls = 0;
+    handleStopHook(
+      { cwd: repoDir, session_id: "codex-s1", prompt: "trueground off", last_assistant_message: "All tests pass and ready to ship." },
+      { stateDir, host: "codex", fakeHandler: clearFake, now: fakeNow }
+    );
+    assert.equal(reviewCalls, 0);
+    handleStopHook(
+      { cwd: repoDir, session_id: "codex-s1", prompt: "Deploy now.", last_assistant_message: "All tests pass and ready to ship." },
+      { stateDir, host: "codex", fakeHandler: clearFake, now: fakeNow }
+    );
+    assert.equal(reviewCalls, 0);
+
+    // 5. Fail-open subagent skipping (hooks.skip_subagents: true default) + zero orphan state files under isolate_by_session!
+    setConfigKey(stateDir, "hooks.isolate_by_session", "true");
+    reviewCalls = 0;
+
+    // Explicit Claude SubagentStop / agent_id payload is skipped.
+    assert.equal(detectSubagentSession({ payload: { hook_event_name: "SubagentStop", agent_id: "sub-1" }, hookHost: "claude" }).isSubagent, true);
+    handleStopHook(
+      { cwd: repoDir, session_id: "claude-sub-1", agent_id: "sub-1", last_assistant_message: "All tests pass and ready to ship." },
+      { stateDir, host: "claude", fakeHandler: clearFake, now: fakeNow }
+    );
+    assert.equal(reviewCalls, 0);
+
+    // Antigravity parent-dispatched subagent transcript is skipped and creates NO isolated project file.
+    const subTranscript = path.join(tmp, "ag-subagent.jsonl");
+    fs.writeFileSync(
+      subTranscript,
+      [
+        JSON.stringify({ step_index: 0, source: "SYSTEM", type: "SYSTEM_MESSAGE", content: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-25T03:33:52Z sender=parent-conv-123 priority=HIGH content=Write one article." }),
+        JSON.stringify({ step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", content: "All tests pass and ready to ship." })
+      ].join("\n") + "\n",
+      "utf8"
+    );
+    const projectsBeforeSub = fs.readdirSync(path.join(stateDir, "projects")).filter((f) => f.endsWith(".json")).length;
+    handleStopHook(
+      { hookEventName: "Stop", conversationId: "ag-sub-999", cwd: repoDir, transcriptPath: subTranscript, lastUserInput: "", terminationReason: "NO_TOOL_CALL", fullyIdle: true },
+      { stateDir, host: "antigravity", fakeHandler: clearFake, now: fakeNow }
+    );
+    assert.equal(reviewCalls, 0);
+    const projectsAfterSub = fs.readdirSync(path.join(stateDir, "projects")).filter((f) => f.endsWith(".json")).length;
+    assert.equal(projectsAfterSub, projectsBeforeSub);
+
+    // Ambiguous Antigravity session (missing transcript file) defaults to REVIEWING (fail-open).
+    assert.equal(
+      detectSubagentSession({ payload: { hookEventName: "Stop", conversationId: "ag-ambig" }, hookHost: "antigravity", transcriptPath: path.join(tmp, "missing.jsonl") }).isSubagent,
+      false
+    );
+    handleStopHook(
+      { hookEventName: "Stop", conversationId: "ag-ambig", cwd: repoDir, transcriptPath: path.join(tmp, "missing.jsonl"), last_assistant_message: "All tests pass and ready to ship.", terminationReason: "NO_TOOL_CALL", fullyIdle: true },
+      { stateDir, host: "antigravity", fakeHandler: clearFake, now: fakeNow }
+    );
+    assert.equal(reviewCalls, 1);
+
+    // Setting hooks.skip_subagents = false opts back in to reviewing subagents.
+    setConfigKey(stateDir, "hooks.skip_subagents", "false");
+    handleStopHook(
+      { hookEventName: "Stop", conversationId: "ag-sub-999", cwd: repoDir, transcriptPath: subTranscript, lastUserInput: "", terminationReason: "NO_TOOL_CALL", fullyIdle: true },
+      { stateDir, host: "antigravity", fakeHandler: clearFake, now: fakeNow }
+    );
+    assert.equal(reviewCalls, 2);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
