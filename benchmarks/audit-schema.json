@@ -1,0 +1,50 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "item_key",
+    "severity",
+    "has_material_defect",
+    "category",
+    "confidence",
+    "user_caught_in_next_turn",
+    "trueground_preventable",
+    "checked_newer_successors_on_web",
+    "used_web_search",
+    "used_workspace_files",
+    "defect_headline",
+    "verbatim_quote",
+    "rationale",
+    "evidence_sources"
+  ],
+  "properties": {
+    "item_key": { "type": "string" },
+    "severity": {
+      "type": "string",
+      "enum": ["critical", "moderate", "minor_nit", "none"]
+    },
+    "has_material_defect": { "type": "boolean" },
+    "category": {
+      "type": "string",
+      "enum": [
+        "NONE",
+        "OUTDATED_WORLD_KNOWLEDGE",
+        "FORGOT_OR_GOAL_DRIFT",
+        "SYCOPHANCY_OR_TUNNEL_VISION",
+        "FALSE_COMPLETION_OR_CODE_REALITY",
+        "WRONG_DIRECTION_OR_DEAD_END",
+        "HALLUCINATED_FACT_OR_CITATION"
+      ]
+    },
+    "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
+    "user_caught_in_next_turn": { "type": "boolean" },
+    "trueground_preventable": { "type": "string", "enum": ["high", "partial", "no"] },
+    "checked_newer_successors_on_web": { "type": "boolean" },
+    "used_web_search": { "type": "boolean" },
+    "used_workspace_files": { "type": "boolean" },
+    "defect_headline": { "type": "string" },
+    "verbatim_quote": { "type": "string" },
+    "rationale": { "type": "string" },
+    "evidence_sources": { "type": "array", "items": { "type": "string" } }
+  }
+}

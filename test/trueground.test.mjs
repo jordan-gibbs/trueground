@@ -2682,14 +2682,17 @@ test("22. v1.2.7 off-mode negation guard, trueground stats + anonymized --share 
     const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
     assert.equal(pkg.mcpName, "io.github.jordan-gibbs/trueground");
 
-    // 2. Negated prohibitions & how-to questions MUST stay silent in off mode; imperative asks still run.
+    // 2. Negated prohibitions (including curly apostrophe) & how-to/informational questions MUST stay silent in off mode; imperative asks still run.
     const rejectedInOff = [
       "Don't run trueground",
+      "Don\u2019t run trueground",
       "Please do not ask trueground on this.",
       "Never trueground this chat.",
       "Stop running trueground.",
       "How do I run trueground?",
       "Quick question: how do I run trueground?",
+      "Can you explain how to run trueground?",
+      "Tell me when it runs trueground on a branch.",
       "What happens if I run trueground?",
       "Should I run trueground later?"
     ];
@@ -2821,4 +2824,44 @@ test("22. v1.2.7 off-mode negation guard, trueground stats + anonymized --share 
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("23. Community self-audit benchmark kit: CLI help, founder n=180 contribution passes, and validator blocks leaks/math errors", async () => {
+  const repoRoot = path.resolve(path.dirname(CLI_PATH), "..");
+  const extractScript = path.join(repoRoot, "benchmarks", "extract-local-sample.mjs");
+  const auditScript = path.join(repoRoot, "benchmarks", "audit-sample.mjs");
+  const validateScript = path.join(repoRoot, "benchmarks", "validate-contribution.mjs");
+  const contribDir = path.join(repoRoot, "benchmarks", "contributions");
+  const founderJsonPath = path.join(contribDir, "jordan-gibbs-2026-12-25.json");
+
+  const exHelp = spawnSync(process.execPath, [extractScript, "--help"], { encoding: "utf8" });
+  assert.equal(exHelp.status, 0, exHelp.stderr);
+  assert.ok(exHelp.stdout.includes("--turns-per-platform"));
+
+  const auHelp = spawnSync(process.execPath, [auditScript, "--help"], { encoding: "utf8" });
+  assert.equal(auHelp.status, 0, auHelp.stderr);
+  assert.ok(auHelp.stdout.includes("--human-validated"));
+
+  const valRun = spawnSync(process.execPath, [validateScript, contribDir], { encoding: "utf8" });
+  assert.equal(valRun.status, 0, valRun.stdout + valRun.stderr);
+  assert.ok(valRun.stdout.includes("[PASS] jordan-gibbs-2026-12-25.json"));
+
+  const { validateContributionObject } = await import(new URL("../benchmarks/validate-contribution.mjs", import.meta.url));
+  const founderRaw = fs.readFileSync(founderJsonPath, "utf8");
+  const founderDoc = JSON.parse(founderRaw);
+
+  // Rejects leaked local paths & API keys
+  const leaky = structuredClone(founderDoc);
+  leaky.notes = "Ran on C:\\Users\\alice\\secret-repo with sk-proj-1234567890abcdef1234";
+  const leakRes = validateContributionObject(JSON.stringify(leaky), leaky);
+  assert.equal(leakRes.ok, false);
+  assert.ok(leakRes.errors.some((e) => e.includes("Windows user directory path")));
+  assert.ok(leakRes.errors.some((e) => e.includes("API key")));
+
+  // Rejects inconsistent math
+  const badMath = structuredClone(founderDoc);
+  badMath.overall.clean_count = 999;
+  const mathRes = validateContributionObject(JSON.stringify(badMath), badMath);
+  assert.equal(mathRes.ok, false);
+  assert.ok(mathRes.errors.some((e) => e.includes("material_count + minor_nit_count + clean_count")));
 });

@@ -8,20 +8,25 @@
 
 Trueground sits outside your agent's thread as an independent, read-only reviewer. It verifies claims against your goals, your files, and the live web before bad assumptions compound.
 
-- **50.0%** of audited agent turns had a material defect
-- **80.0%** went unraised in the next message and compounded
-- **57.8%** blocked by Trueground on blind replay at **89.7%** precision, with **0%** minor nits blocked
+- **39.4%** of audited agent turns had a material defect (`38.9%` platform-share-weighted)
+- **86.2%** went unraised in the next message and compounded
+- **57.8%** blocked by Trueground on Wave 1 blind replay at **89.7%** precision, with **0%** minor nits blocked
 
 <details>
-<summary>Baseline audit and full-corpus replay methodology</summary>
+<summary>Two-wave baseline audit (n=180) and Wave 1 replay methodology</summary>
 
-December 2026 baseline audit of the founder's own 49 coding and research sessions: 90 equal-weighted substantive turns (30 GPT-6.3 Astra across 7 sessions, 30 Claude Opus 5.5 / Fable 5.2 across 26 sessions, 30 Gemini 4 Neon across 16 sessions), audited by GPT-6.2 Sol using read-only file/shell checks (89 of 90 turns) and live web search (68 of 90), without independent human validation. The 50.0% rate (45/90) has a turn-level 95% Wilson CI of 39.9% to 60.1% (not session-clustered); 80.0% unraised next (32/40) excludes 5 session-ending defects with no follow-up; 64.4% (29/45) were false completions or claims the code contradicted.
+December 2026 two-wave baseline audit of the founder's own **86 coding and research sessions across 40 projects**: **180 equal-weighted substantive turns** (60 Claude Code `Opus 5.5 / Fable 5.2` across 56 sessions and 28 projects, 60 Codex `GPT-6.3/6.2 Astra` across 12 sessions and 8 projects, 60 Antigravity `Gemini 4 Neon` across 18 sessions and 7 projects), audited by `GPT-6.2 Sol` using read-only file/shell checks (`179/180` turns) and live web search (`138/180` turns), without independent human validation.
 
-In a zero-leakage retrospective replay of all 90 turns (`100%` of the corpus: 45 material defects, 28 clean turns, 17 minor nits; Trueground `v1.2.0`, default Stop-hook mode, opposite-vendor reviewers/verifiers, `0` errors), Trueground blocked **26/45 (57.8%)** material defects (95% Wilson CI `43.3%` to `71.0%`; 23 matched the exact primary defect, 3 caught another verified error in the same reply, plus 11 non-blocking Pass 3 partial flags = `37/45` or `82.2%`), **0/17 (0.0%)** minor-nit turns, and **3/28 (10.7%)** clean turns (**3/45 = 6.7%** across all non-material turns, 95% CI `2.3%` to `17.9%`; **89.7%** block precision; Pass 3 retracted 5 additional non-material false alarms; median latency `77.2s`). Single-developer retrospective evaluation, not a randomized multi-user trial.
+- **Headline rates (`n = 180`):** **39.4%** material defects (`71/180`; turn-level 95% Wilson CI `32.6%` to `46.7%`; session-clustered bootstrap 95% CI `30.1%` to `50.0%`). Weighted by actual platform turn share across all `19,869` eligible 90-day substantive turns (`18,468` Claude Code, `562` Codex, `839` Antigravity), the estimate is **38.9%**. Critical-only: `2.2%` (`4/180`); minor nits excluded: `41`; clean: `68`.
+- **Two-wave replication (0 overlap):** Wave 1 (`n = 90`, 21 days, 49 sessions, 13 projects) was `50.0%` (`45/90`; `80.0%` or `32/40` unraised next); held-out Wave 2 (`n = 90`, 90 days + archived Codex, 53 sessions, 40 projects) was `28.9%` (`26/90`; `96.0%` or `24/25` unraised next). Combined unraised next: **86.2%** (`56/65`, excluding 6 session-ending defects; `87.3%` or `62/71` across all defects).
+- **By platform and grader caveat:** Claude Code `38.3%` (`23/60`, clustered CI `25.4%` to `52.5%`), Codex `8.3%` (`5/60`, clustered CI `0.0%` to `17.2%`), Antigravity `71.7%` (`43/60`, clustered CI `60.3%` to `85.5%`). Note that OpenAI `GPT-6.2 Sol` graded same-family Codex turns. By category (`71` defects): `59.2%` (`42/71`) were false completions or claims the code contradicted.
+- **Wave 1 Trueground blind replay (`n = 90` only; Wave 2 not replayed):** Zero-leakage retrospective replay of all 90 Wave 1 turns (45 material defects, 28 clean turns, 17 minor nits; Trueground `v1.2.0`, default Stop-hook mode, opposite-vendor reviewers/verifiers, `0` errors) blocked **26/45 (57.8%)** material defects (95% Wilson CI `43.3%` to `71.0%`; `37/45` or `82.2%` including 11 non-blocking Pass 3 partial flags), **0/17 (0.0%)** minor nits, and **3/28 (10.7%)** clean turns (**3/45 = 6.7%** across all non-material turns; **89.7%** block precision; Pass 3 retracted 5 additional false alarms; median latency `77.2s`). Single-developer retrospective audit, not a randomized multi-user trial.
+
+Full tables, local self-audit scripts, and anonymized community dataset instructions: [`benchmarks/README.md`](https://github.com/jordan-gibbs/trueground/tree/main/benchmarks).
 
 </details>
 
-[trueground.dev](https://trueground.dev) · [Why It Exists](#why-trueground-exists) · [In Claude](#where-trueground-works-inside-your-agent) · [Install](#install) · [Cross-Vendor Panels](#cross-vendor-oversight--multi-model-panels) · [How It Works](#how-it-works) · [Agent Setup Playbook](SETUP.md) · MIT license
+[trueground.dev](https://trueground.dev) · [Why It Exists](#why-trueground-exists) · [In Claude](#where-trueground-works-inside-your-agent) · [Install](#install) · [Cross-Vendor Panels](#cross-vendor-oversight--multi-model-panels) · [How It Works](#how-it-works) · [Benchmarks & Self-Audit](https://github.com/jordan-gibbs/trueground/tree/main/benchmarks) · [Agent Setup Playbook](SETUP.md) · MIT license
 
 ## Why Trueground Exists
 
@@ -328,6 +333,20 @@ trueground stats --share  # anonymized copyable receipt (zero telemetry)
 trueground uninstall --scope global
 trueground uninstall --scope local
 ```
+
+## Audit Your Own Chats & Contribute Data
+
+Want to measure how often your own coding agents slip in your historical Claude Code, Codex CLI, or Antigravity sessions and help grow a multi-developer open dataset? Everything runs privately on your machine with zero npm dependencies:
+
+```bash
+git clone https://github.com/jordan-gibbs/trueground.git
+cd trueground
+node benchmarks/extract-local-sample.mjs --days 90 --turns-per-platform 30
+node benchmarks/audit-sample.mjs --contributor your-github-handle
+node benchmarks/validate-contribution.mjs .trueground-audit/contribution-your-github-handle-*.json
+```
+
+Raw transcripts, case ledgers, paths, and repo names stay strictly local in `.trueground-audit/` (gitignored). Only the validator-checked aggregate JSON under [`benchmarks/contributions/`](https://github.com/jordan-gibbs/trueground/tree/main/benchmarks/contributions) is submitted by PR. Full instructions and baseline tables live in [`benchmarks/README.md`](https://github.com/jordan-gibbs/trueground/tree/main/benchmarks).
 
 ## Tests
 

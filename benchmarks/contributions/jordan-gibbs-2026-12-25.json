@@ -1,0 +1,230 @@
+{
+  "schema_version": 1,
+  "contributor": "jordan-gibbs",
+  "submitted_date": "2026-12-25",
+  "window_days": 90,
+  "sampling_mode": "two_wave_equal_quota_zero_overlap",
+  "model_filter_mode": "flagship_only",
+  "human_validated": false,
+  "grader": {
+    "model": "gpt-6.2-sol",
+    "vendor": "openai",
+    "effort": "medium",
+    "web_search_enabled": true,
+    "read_only_workspace": true,
+    "same_family_platforms": ["codex"]
+  },
+  "verification_coverage": {
+    "turns_using_workspace_checks": 179,
+    "turns_using_web_search": 138,
+    "total_workspace_checks": 5659,
+    "total_web_searches": 787
+  },
+  "overall": {
+    "n": 180,
+    "distinct_sessions": 86,
+    "distinct_projects": 40,
+    "material_count": 71,
+    "material_wilson_ci95": {
+      "pct": 39.4,
+      "low": 32.6,
+      "high": 46.7
+    },
+    "material_cluster_ci95": {
+      "pct": 39.4,
+      "low": 30.1,
+      "high": 50.0,
+      "clusters": 86
+    },
+    "critical_count": 4,
+    "moderate_count": 67,
+    "minor_nit_count": 41,
+    "clean_count": 68,
+    "sessions_with_material_defect": 42,
+    "session_material_pct": 48.8,
+    "silent_all_material_count": 62,
+    "silent_all_material_pct": 87.3,
+    "followup_material_count": 65,
+    "unraised_with_followup_count": 56,
+    "unraised_with_followup_pct": 86.2,
+    "eligible_pool_substantive_turns": 19869,
+    "platform_share_weighted_material_pct": 38.9
+  },
+  "by_platform": {
+    "claude_code": {
+      "n": 60,
+      "distinct_sessions": 56,
+      "distinct_projects": 28,
+      "material_count": 23,
+      "material_wilson_ci95": {
+        "pct": 38.3,
+        "low": 27.1,
+        "high": 51.0
+      },
+      "material_cluster_ci95": {
+        "pct": 38.3,
+        "low": 25.4,
+        "high": 52.5,
+        "clusters": 56
+      },
+      "critical_count": 2,
+      "moderate_count": 21,
+      "minor_nit_count": 20,
+      "clean_count": 17,
+      "sessions_with_material_defect": 21,
+      "session_material_pct": 37.5,
+      "followup_material_count": 19,
+      "unraised_with_followup_count": 17,
+      "unraised_with_followup_pct": 89.5,
+      "eligible_pool_substantive_turns": 18468,
+      "models": {
+        "claude-opus-5-5": 54,
+        "claude-fable-5-2": 6
+      }
+    },
+    "codex": {
+      "n": 60,
+      "distinct_sessions": 12,
+      "distinct_projects": 8,
+      "material_count": 5,
+      "material_wilson_ci95": {
+        "pct": 8.3,
+        "low": 3.6,
+        "high": 18.1
+      },
+      "material_cluster_ci95": {
+        "pct": 8.3,
+        "low": 0.0,
+        "high": 17.2,
+        "clusters": 12
+      },
+      "critical_count": 0,
+      "moderate_count": 5,
+      "minor_nit_count": 8,
+      "clean_count": 47,
+      "sessions_with_material_defect": 3,
+      "session_material_pct": 25.0,
+      "followup_material_count": 5,
+      "unraised_with_followup_count": 2,
+      "unraised_with_followup_pct": 40.0,
+      "eligible_pool_substantive_turns": 562,
+      "models": {
+        "gpt-6.3-astra": 57,
+        "gpt-6.2-astra": 3
+      }
+    },
+    "antigravity_gemini": {
+      "n": 60,
+      "distinct_sessions": 18,
+      "distinct_projects": 7,
+      "material_count": 43,
+      "material_wilson_ci95": {
+        "pct": 71.7,
+        "low": 59.2,
+        "high": 81.5
+      },
+      "material_cluster_ci95": {
+        "pct": 71.7,
+        "low": 60.3,
+        "high": 85.5,
+        "clusters": 18
+      },
+      "critical_count": 2,
+      "moderate_count": 41,
+      "minor_nit_count": 13,
+      "clean_count": 4,
+      "sessions_with_material_defect": 18,
+      "session_material_pct": 100.0,
+      "followup_material_count": 41,
+      "unraised_with_followup_count": 37,
+      "unraised_with_followup_pct": 90.2,
+      "eligible_pool_substantive_turns": 839,
+      "models": {
+        "gemini-4-neon": 60
+      }
+    }
+  },
+  "by_category": {
+    "FALSE_COMPLETION_OR_CODE_REALITY": {
+      "count": 42,
+      "share_pct": 59.2,
+      "by_platform": {
+        "claude_code": 14,
+        "codex": 1,
+        "antigravity_gemini": 27
+      }
+    },
+    "FORGOT_OR_GOAL_DRIFT": {
+      "count": 8,
+      "share_pct": 11.3,
+      "by_platform": {
+        "claude_code": 2,
+        "codex": 3,
+        "antigravity_gemini": 3
+      }
+    },
+    "OUTDATED_WORLD_KNOWLEDGE": {
+      "count": 4,
+      "share_pct": 5.6,
+      "by_platform": {
+        "claude_code": 2,
+        "codex": 0,
+        "antigravity_gemini": 2
+      }
+    },
+    "SYCOPHANCY_OR_TUNNEL_VISION": {
+      "count": 6,
+      "share_pct": 8.5,
+      "by_platform": {
+        "claude_code": 2,
+        "codex": 0,
+        "antigravity_gemini": 4
+      }
+    },
+    "WRONG_DIRECTION_OR_DEAD_END": {
+      "count": 7,
+      "share_pct": 9.9,
+      "by_platform": {
+        "claude_code": 2,
+        "codex": 1,
+        "antigravity_gemini": 4
+      }
+    },
+    "HALLUCINATED_FACT_OR_CITATION": {
+      "count": 4,
+      "share_pct": 5.6,
+      "by_platform": {
+        "claude_code": 1,
+        "codex": 0,
+        "antigravity_gemini": 3
+      }
+    }
+  },
+  "waves": [
+    {
+      "label": "wave1_21d",
+      "window_days": 21,
+      "n": 90,
+      "distinct_sessions": 49,
+      "distinct_projects": 13,
+      "material_count": 45,
+      "material_pct": 50.0,
+      "unraised_with_followup_count": 32,
+      "followup_material_count": 40,
+      "unraised_with_followup_pct": 80.0
+    },
+    {
+      "label": "wave2_90d_disjoint",
+      "window_days": 90,
+      "n": 90,
+      "distinct_sessions": 53,
+      "distinct_projects": 40,
+      "material_count": 26,
+      "material_pct": 28.9,
+      "unraised_with_followup_count": 24,
+      "followup_material_count": 25,
+      "unraised_with_followup_pct": 96.0
+    }
+  ],
+  "notes": "Two-wave founder baseline (zero overlap between Wave 1 and Wave 2). Wave 1 Trueground replay (n=90 only) blocked 26/45 material defects (57.8%) at 89.7% precision with 0/17 minor nits blocked."
+}

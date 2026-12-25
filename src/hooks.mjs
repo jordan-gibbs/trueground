@@ -213,7 +213,7 @@ export function detectSubagentSession({
 }
 
 export function isExplicitTruegroundAsk(text) {
-  const s = String(text || "").trim();
+  const s = String(text || "").replace(/[\u2018\u2019]/g, "'").trim();
   if (!s) return false;
   const triggerRe = /\b(trueground\s+(?:this|that|it|my|the|our)|run\s+trueground|ask\s+trueground)\b/i;
   const m = triggerRe.exec(s);
@@ -230,6 +230,9 @@ export function isExplicitTruegroundAsk(text) {
     return false;
   }
   if (/\b(?:how\s+(?:do|to|can|would)|what\s+happens\s+(?:if|when)|why\s+(?:does|did|would))\b[^.!?\n;]{0,24}$/i.test(clauseBefore)) {
+    return false;
+  }
+  if (/\b(?:explain|tell\s+me|describe|show\s+me|wonder(?:ing)?|curious)\b[^.!?\n;]{0,30}\b(?:how|when|why|whether|what)\b/i.test(clauseBefore)) {
     return false;
   }
   return true;
