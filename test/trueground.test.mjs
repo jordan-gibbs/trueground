@@ -3062,6 +3062,51 @@ test("24. v1.2.11 efficiency diet: cron auto-skip, Pass 3 clear discipline with 
     assert.equal(hookReviewCalls, 0);
     assert.equal(fs.existsSync(path.join(stateDir, "projects")), false);
 
+    // 2b. Claude Stop payload with transcript_path and NO payload.prompt:
+    //     - Ordinary automation transcript -> 0 reviews
+    //     - Transcript containing "Scheduled task: please trueground this output." -> exactly 1 review
+    //     - Subsequent explicit request in a cron-started session -> exactly 1 review
+    const writeClaudeTranscript = (name, messages) => {
+      const fp = path.join(tmp, name);
+      const lines = messages.map((m) =>
+        JSON.stringify({ type: m.role, message: { role: m.role, content: m.content } })
+      );
+      fs.writeFileSync(fp, lines.join("\n") + "\n", "utf8");
+      return fp;
+    };
+
+    const ordAutoTx = writeClaudeTranscript("claude-auto-ord.jsonl", [
+      { role: "user", content: "Run the social-roundup skill now, headless: pull and summarize." },
+      { role: "assistant", content: "All done and ready to ship." }
+    ]);
+    handleStopHook(
+      { cwd: repoDir, session_id: "cron-tx-ord", transcript_path: ordAutoTx, last_assistant_message: "All done and ready to ship." },
+      { stateDir, host: "claude", fakeHandler: hookFake }
+    );
+    assert.equal(hookReviewCalls, 0, "Ordinary automated Claude Stop transcript must run 0 reviews");
+
+    const explicitAutoTx = writeClaudeTranscript("claude-auto-explicit.jsonl", [
+      { role: "user", content: "Scheduled task: please trueground this output." },
+      { role: "assistant", content: "Summary output complete." }
+    ]);
+    handleStopHook(
+      { cwd: repoDir, session_id: "cron-tx-exp", transcript_path: explicitAutoTx, last_assistant_message: "Summary output complete." },
+      { stateDir, host: "claude", fakeHandler: hookFake }
+    );
+    assert.equal(hookReviewCalls, 1, "Explicit trueground ask in Claude Stop transcript (no payload.prompt) must run 1 review");
+
+    const followUpExplicitTx = writeClaudeTranscript("claude-auto-followup.jsonl", [
+      { role: "user", content: "Run the social-roundup skill now, headless: pull and rank." },
+      { role: "assistant", content: "Pulled 5 posts." },
+      { role: "user", content: "Please trueground this ranking before posting." },
+      { role: "assistant", content: "Ranking verified and ready." }
+    ]);
+    handleStopHook(
+      { cwd: repoDir, session_id: "cron-tx-follow", transcript_path: followUpExplicitTx, last_assistant_message: "Ranking verified and ready." },
+      { stateDir, host: "claude", fakeHandler: hookFake }
+    );
+    assert.equal(hookReviewCalls, 2, "Subsequent explicit request in a cron-started Claude session must run 1 review");
+
     // 3. Pass 3 trigger discipline: deciding+clear with unrelated old failed check skips Pass 3; committing+clear and retract_prior still verify; web stays enabled on Pass 2 & Pass 3!
     mutateProject(stateDir, "p3-diet", (doc) => {
       doc.checks.push({

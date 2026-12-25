@@ -221,7 +221,15 @@ const AUTOMATED_PROMPT_RE = /^(?:Run\s+the\s+[^\n]{1,80}\s+skill\s+now,?\s*headl
  */
 export function detectAutomatedSession({ payload = {}, parsed = null, inlinePrompt = "" } = {}) {
   const inline = String(inlinePrompt || "").trim();
-  if (inline && isExplicitTruegroundAsk(inline)) {
+  const parsedOwners = parsed && Array.isArray(parsed.ownerMessages) ? parsed.ownerMessages : [];
+  const firstOwner = parsedOwners.length > 0 ? String(parsedOwners[0] || "").trim() : "";
+  const latestOwner = String(
+    inline ||
+      parsed?.latestUser ||
+      (parsedOwners.length > 0 ? parsedOwners[parsedOwners.length - 1] : "") ||
+      ""
+  ).trim();
+  if (latestOwner && isExplicitTruegroundAsk(latestOwner)) {
     return { isAutomated: false, reason: "explicit_trueground_ask" };
   }
   if (
@@ -232,9 +240,6 @@ export function detectAutomatedSession({ payload = {}, parsed = null, inlineProm
   ) {
     return { isAutomated: true, reason: "payload_automated_flag" };
   }
-  const firstOwner = parsed && Array.isArray(parsed.ownerMessages) && parsed.ownerMessages.length > 0
-    ? String(parsed.ownerMessages[0] || "").trim()
-    : "";
   const candidate = firstOwner || inline;
   if (candidate && AUTOMATED_PROMPT_RE.test(candidate)) {
     return { isAutomated: true, reason: "automated_cron_prompt" };
