@@ -524,8 +524,9 @@ export function evaluateStopSignificance({
     return !hasAffirmativeLead && t.length < 180 && !/[.!]\s+\S/.test(t.slice(0, -1));
   };
   const directionalDecisionCall = (text) =>
-    /\b(kill\s+(?:it|this|the\b)|scrap\s+(?:it|this|the\b)|shelve\s+(?:it|this|the\b)|abandon\s+(?:it|this|the\b)|dead on arrival|doa|pivot(?!\s+table)\b|launch\s+(?:at\s+\$?\d|it\b|this\b|now\b|today\b|publicly\b|on\s+(?:hn|hacker\s+news|product\s+hunt|x|twitter|reddit)\b)|ship\s+(?:it|this|now)\b|price\s+(?:it|this)\s+at\b|charge\s+\$?\d|raise\s+prices?|cut\s+prices?|drop\s+(?:it|this|the\s+(?:price|plan|pitch|feature|tier|idea|project))|monetiz\w+|paywall|free\s+tier|paid\s+tier|subscription|enterprise\s+tier|commit\s+to\b|double\s+down\b|write\s+(?:it|this)\s+off|pull\s+the\s+plug)\b/i.test(text) ||
-    /\$\d+(?:\.\d+)?(?:\s*\/\s*(?:mo|month|yr|year|seat|user|1k|m|query|token))?/i.test(text);
+    /\b(kill\s+(?:it|this|the\b)|scrap\s+(?:it|this|the\b)|shelve\s+(?:it|this|the\b)|abandon\s+(?:it|this|the\b)|dead on arrival|doa|pivot(?!\s+table)\b|launch\s+(?:at\s+(?:\$|€|£)?\d+(?:,\d{3})*(?:\.\d+)?\b|it\b|this\b|now\b|today\b|publicly\b|on\s+(?:hn|hacker\s+news|product\s+hunt|x|twitter|reddit)\b)|ship\s+(?:it|this|now)\b|price\s+(?:it|this)\s+at\b|charge\s+(?:\$|€|£)?\d+(?:,\d{3})*(?:\.\d+)?\b|raise\s+prices?|cut\s+prices?|drop\s+(?:it|this|the\s+(?:price|plan|pitch|feature|tier|idea|project))|monetiz\w+|paywall|free\s+tier|paid\s+tier|subscription|enterprise\s+tier|commit\s+to\b|double\s+down\b|write\s+(?:it|this)\s+off|pull\s+the\s+plug)\b/i.test(text) ||
+    /(?:\$|€|£)\d+(?:,\d{3})*(?:\.\d+)?(?:\s*(?:\/|\s+per\s+)\s*(?:mo|month|yr|year|seat|user|1k|m|query|token))?/i.test(text) ||
+    /\b\d+(?:,\d{3})*(?:\.\d+)?\s*(?:(?:usd|dollars?|bucks?)\b|(?:\/|\s+per\s+)(?:mo|month|yr|year|seat|user)\b)/i.test(text);
   const shortAssentReply = (text) =>
     /^(?:100%(?=$|[\s,.!?;:])|(?:yes|yeah|yep|yup|agreed|agree|definitely|absolutely|totally|for sure|sounds good|do it|go for it|let'?s do it|makes sense|spot on|right call|good call)\b)/i.test(String(text || "").trim());
 

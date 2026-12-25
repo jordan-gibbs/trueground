@@ -1834,6 +1834,7 @@ test("18. Redacted turn tool-trace (credential leak detection + test outputs) an
     );
 
     // 4. Native host hook payload/output formatting & loop guards (Gemini deny + repeat-block guard; Cursor followup_message + loop_count guard)!
+    setConfigKey(stateDir, "hooks.isolate_by_session", "false");
     const blockFake = (step) => {
       if (step === "investigate") {
         return baseInvestigate({
@@ -2190,10 +2191,14 @@ test("20. v1.2.3 anti-sycophancy routing: zero-floor short decisions, deciding p
   fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true });
 
   try {
+    setConfigKey(stateDir, "hooks.isolate_by_session", "false");
     // 1. Short decision/endorsement triggers catch sub-40-char replies AND short owner prompt + assent with zero length floor.
     const shortCases = [
       ["Thoughts?", "Yes, kill it and pivot to X"],
       ["Thoughts?", "Yes, launch at $49/mo"],
+      ["Thoughts?", "Yes, launch at 49 per month"],
+      ["Should we launch at 49 per month?", "Yes."],
+      ["Charge 199 per seat?", "Agreed."],
       ["Kill it?", "Yes."],
       ["Launch at $49/mo?", "Agreed, go for it."],
       ["Pivot to enterprise?", "100%, sounds good."]
@@ -2361,7 +2366,7 @@ test("20. v1.2.3 anti-sycophancy routing: zero-floor short decisions, deciding p
     assert.ok(!partialMsg2.includes("Trueground verified partial correction"));
 
     // 5. Open unverified hypotheses surface in handleUserPromptHook while confirmed/falsified ones stay quiet.
-    const resolvedShared = resolveStateAndProjectForCwd(repoDir, stateDir, "ag-hyp-1", (sd) => loadConfig(sd, { layered: false, includeEnv: false }));
+    const resolvedShared = resolveStateAndProjectForCwd(repoDir, stateDir, "ag-hyp-1", (sd) => loadConfig(sd));
     mutateProject(stateDir, resolvedShared.projectId, (doc) => {
       upsertHypothesis(doc, {
         statement: "Compact mode cuts payload tokens below 400",
@@ -2383,13 +2388,13 @@ test("20. v1.2.3 anti-sycophancy routing: zero-floor short decisions, deciding p
     assert.ok(hypMsg.includes("falsify_if: Mean payload > 600 tokens"));
 
     // 6. Session isolation (hooks.isolate_by_session) separates unrelated chats inside the same workspace even after prior pinning!
-    const beforeIsoA = resolveStateAndProjectForCwd(repoDir, stateDir, "conv-falconet", (sd) => loadConfig(sd, { layered: false, includeEnv: false }));
-    const beforeIsoB = resolveStateAndProjectForCwd(repoDir, stateDir, "conv-trueground", (sd) => loadConfig(sd, { layered: false, includeEnv: false }));
+    const beforeIsoA = resolveStateAndProjectForCwd(repoDir, stateDir, "conv-falconet", (sd) => loadConfig(sd));
+    const beforeIsoB = resolveStateAndProjectForCwd(repoDir, stateDir, "conv-trueground", (sd) => loadConfig(sd));
     assert.equal(beforeIsoA.projectId, beforeIsoB.projectId);
 
     setConfigKey(stateDir, "hooks.isolate_by_session", "true");
-    const afterIsoA = resolveStateAndProjectForCwd(repoDir, stateDir, "conv-falconet", (sd) => loadConfig(sd, { layered: false, includeEnv: false }));
-    const afterIsoB = resolveStateAndProjectForCwd(repoDir, stateDir, "conv-trueground", (sd) => loadConfig(sd, { layered: false, includeEnv: false }));
+    const afterIsoA = resolveStateAndProjectForCwd(repoDir, stateDir, "conv-falconet", (sd) => loadConfig(sd));
+    const afterIsoB = resolveStateAndProjectForCwd(repoDir, stateDir, "conv-trueground", (sd) => loadConfig(sd));
     assert.notEqual(afterIsoA.projectId, afterIsoB.projectId);
     assert.equal(afterIsoA.projectId, deriveSessionProjectId(beforeIsoA.projectId, "conv-falconet"));
     assert.equal(afterIsoB.projectId, deriveSessionProjectId(beforeIsoB.projectId, "conv-trueground"));
@@ -2417,7 +2422,7 @@ test("20. v1.2.3 anti-sycophancy routing: zero-floor short decisions, deciding p
 
     // Disabling isolate_by_session reverts cleanly to the shared base project.
     setConfigKey(stateDir, "hooks.isolate_by_session", "false");
-    const revertedA = resolveStateAndProjectForCwd(repoDir, stateDir, "conv-falconet", (sd) => loadConfig(sd, { layered: false, includeEnv: false }));
+    const revertedA = resolveStateAndProjectForCwd(repoDir, stateDir, "conv-falconet", (sd) => loadConfig(sd));
     assert.equal(revertedA.projectId, beforeIsoA.projectId);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
