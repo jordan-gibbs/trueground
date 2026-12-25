@@ -667,28 +667,98 @@ export function mergeScopedChecks(projectDoc, updates = [], {
   return projectDoc.checks;
 }
 
-export function buildBlindContext(projectDoc) {
+function extractQueryTokens(query) {
+  const stop = new Set([
+    "the", "and", "for", "that", "with", "this", "from", "are", "was", "were", "have", "has",
+    "not", "but", "you", "your", "our", "can", "will", "all", "any", "its", "into", "about",
+    "after", "before", "when", "what", "which", "where", "there", "their", "they", "them",
+    "then", "than", "only", "also", "just", "more", "most", "some", "such", "been", "would",
+    "could", "should", "does", "did", "done", "make", "made", "use", "used", "using", "run",
+    "file", "files", "code", "test", "tests", "pass", "passed", "check", "checks", "turn"
+  ]);
+  const raw = String(query || "").toLowerCase().match(/[a-z0-9][a-z0-9._/-]{2,}/g) || [];
+  return Array.from(new Set(raw.filter((t) => !stop.has(t)))).slice(0, 60);
+}
+
+function selectCappedItems(items, { query = "", limit = 25, textOf, priorityOf = () => 0 } = {}) {
+  if (!Array.isArray(items) || items.length <= limit) {
+    return { selected: Array.isArray(items) ? items : [], omitted: 0 };
+  }
+  const qTokens = extractQueryTokens(query);
+  const scored = items.map((item, idx) => {
+    const hay = String(textOf(item) || "").toLowerCase();
+    let hits = 0;
+    for (const tok of qTokens) {
+      if (hay.includes(tok)) hits += 1;
+    }
+    return { item, idx, priority: priorityOf(item), hits };
+  });
+  const keepRecentCount = Math.min(Math.ceil(limit * 0.4), items.length);
+  const recentSet = new Set(items.slice(-keepRecentCount));
+  const picked = new Set();
+  const ranked = [...scored].sort((a, b) => (b.priority - a.priority) || (b.hits - a.hits) || (b.idx - a.idx));
+  for (const r of ranked) {
+    if (picked.size >= limit) break;
+    if (r.priority > 0 || r.hits > 0) picked.add(r.item);
+  }
+  for (let i = items.length - 1; i >= 0 && picked.size < limit; i -= 1) {
+    if (recentSet.has(items[i])) picked.add(items[i]);
+  }
+  for (let i = items.length - 1; i >= 0 && picked.size < limit; i -= 1) {
+    picked.add(items[i]);
+  }
+  const selected = items.filter((x) => picked.has(x));
+  return { selected, omitted: Math.max(0, items.length - selected.length) };
+}
+
+export function buildBlindContext(projectDoc, { query = "", maxAxioms = 25 } = {}) {
   const activeAxioms = (projectDoc.ontology?.axioms || []).filter((a) => a.status === "active");
+  const { selected: cappedAxioms, omitted: axiomsOmitted } = selectCappedItems(activeAxioms, {
+    query,
+    limit: maxAxioms,
+    textOf: (a) => `${a.subject || ""} ${a.statement || ""}`
+  });
   return {
     active_purposes: projectDoc.intent?.active_purposes || [],
     scoped_exceptions: projectDoc.intent?.scoped_exceptions || [],
     revoked_purposes: projectDoc.intent?.revoked_purposes || [],
-    active_axioms: activeAxioms.map((a) => ({
+    active_axioms: cappedAxioms.map((a) => ({
       id: a.id,
       subject: a.subject,
       scope: a.scope,
       statement: a.statement,
       independent_sources: a.independent_source_count,
       effective_at: a.effective_at
-    }))
+    })),
+    ...(axiomsOmitted > 0 ? { active_axioms_omitted_count: axiomsOmitted } : {})
   };
 }
 
-export function buildCompactOntologyContext(projectDoc) {
+export function buildCompactOntologyContext(
+  projectDoc,
+  { query = "", maxAxioms = 25, maxHypotheses = 12, maxDecisions = 12 } = {}
+) {
   const activeAxioms = (projectDoc.ontology?.axioms || []).filter((a) => a.status === "active");
-  const obsoleteAxioms = (projectDoc.ontology?.axioms || []).filter((a) => a.status === "obsolete").slice(-15);
-  const hypotheses = (projectDoc.ontology?.hypotheses || []).filter((h) => h.status !== "abandoned");
-  const decisions = (projectDoc.ontology?.decisions || []).filter((d) => d.status !== "retired");
+  const { selected: cappedAxioms, omitted: axiomsOmitted } = selectCappedItems(activeAxioms, {
+    query,
+    limit: maxAxioms,
+    textOf: (a) => `${a.subject || ""} ${a.statement || ""}`
+  });
+  const obsoleteAxioms = (projectDoc.ontology?.axioms || []).filter((a) => a.status === "obsolete").slice(-10);
+  const allHypotheses = (projectDoc.ontology?.hypotheses || []).filter((h) => h.status !== "abandoned");
+  const { selected: hypotheses, omitted: hypothesesOmitted } = selectCappedItems(allHypotheses, {
+    query,
+    limit: maxHypotheses,
+    textOf: (h) => `${h.subject || ""} ${h.statement || ""}`,
+    priorityOf: (h) => (h.status === "unverified" ? 2 : 0)
+  });
+  const allDecisions = (projectDoc.ontology?.decisions || []).filter((d) => d.status !== "retired");
+  const { selected: decisions } = selectCappedItems(allDecisions, {
+    query,
+    limit: maxDecisions,
+    textOf: (d) => `${d.title || ""} ${d.choice || ""}`,
+    priorityOf: (d) => (d.status === "reconsider" ? 3 : d.status === "draft" ? 1 : 0)
+  });
   const openChecks = (projectDoc.checks || []).filter((c) => c.status === "failed" || c.status === "unknown");
   const ownerWaitingChecks = (projectDoc.checks || []).filter((c) => c.status === "waiting_on_owner");
   const openInbox = (projectDoc.inbox || []).filter((i) => i.status === "open");
@@ -697,7 +767,7 @@ export function buildCompactOntologyContext(projectDoc) {
     active_purposes: projectDoc.intent?.active_purposes || [],
     scoped_exceptions: projectDoc.intent?.scoped_exceptions || [],
     revoked_purposes: projectDoc.intent?.revoked_purposes || [],
-    active_axioms: activeAxioms.map((a) => ({
+    active_axioms: cappedAxioms.map((a) => ({
       id: a.id,
       subject: a.subject,
       scope: a.scope,
@@ -705,6 +775,7 @@ export function buildCompactOntologyContext(projectDoc) {
       independent_sources: a.independent_source_count,
       effective_at: a.effective_at
     })),
+    ...(axiomsOmitted > 0 ? { active_axioms_omitted_count: axiomsOmitted } : {}),
     obsolete_premises: obsoleteAxioms.map((a) => ({
       id: a.id,
       subject: a.subject,
@@ -722,6 +793,7 @@ export function buildCompactOntologyContext(projectDoc) {
       falsify_if: h.falsify_if,
       test_criteria: h.test_criteria
     })),
+    ...(hypothesesOmitted > 0 ? { hypotheses_omitted_count: hypothesesOmitted } : {}),
     living_decisions: decisions.map((d) => ({
       id: d.id,
       title: d.title,

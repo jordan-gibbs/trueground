@@ -66,7 +66,7 @@ function buildInvestigatePrompt({
       ? `You are running directly inside the workspace (${workspace}). Use your native read-only tools (read files, grep, git status/diff/log, inspect tests and results) to verify EVERY material claim in the proposal and check for defects the builder missed or omitted. If the assistant delegated work to subagents (whose individual Stop hooks are skipped by default), inspect the files those subagents created or modified directly in the workspace rather than trusting the summary.`
       : "No local workspace was attached; evaluate the proposal rigorously against the goal, intent, and ontology.",
     web
-      ? "Live web search is ENABLED. Search in both directions (supporting and disconfirming) for authoritative primary docs, benchmarks, or superior existing alternatives."
+      ? "Live web search is ENABLED. Use it decisively whenever the turn touches external docs, CLI/SDK/API flags, libraries, packages, pricing, AI models, benchmarks, competitors, or prior art (search both supporting and disconfirming primary sources). Skip web search only when every claim is strictly about private local code or files you already verified directly."
       : "Web search is disabled for this review; rely on direct workspace evidence and existing project state.",
     evidenceDir
       ? `Local Trueground evidence snapshots are available read-only at: ${evidenceDir}`
@@ -93,7 +93,7 @@ function buildInvestigatePrompt({
     "   - research_notes: save a concise Markdown dossier (slug, title, topic, summary, markdown, sources) ONLY when you uncovered substantial reusable research, benchmark tables, or technical comparisons worth keeping across future turns.",
     "7. Use the `opportunity` field purposefully to push for new ground: when you spot an unexamined strategic assumption, a tough question worth putting directly to the owner, or a stronger/uncrowded angle worth testing, write a sharp 1-2 sentence push in `opportunity`. Leave `opportunity` empty (\"\") on routine edits or narrow mechanical fixes so only genuinely high-leverage pushes surface.",
     "8. Keep objections surgical and single-threaded: lead with ONE load-bearing, directly verified defect or broken premise instead of bundling speculative side-claims into the same objection. Bundling weak extras causes Pass 3 to downgrade a real catch to partial.",
-    "SPEED & FOCUS BUDGET: Keep investigation tight and high-signal (at most 2-4 targeted workspace reads/commands and 1-3 focused web searches covering only the decisive claims), then emit your final JSON immediately.",
+    "SPEED & FOCUS BUDGET: Keep investigation tight and high-signal (at most 2-4 targeted workspace reads/commands, plus 1-3 focused web searches whenever external facts, docs, CLI/API flags, pricing, or prior art matter), then emit your final JSON immediately.",
     "Return ONLY valid JSON matching the required schema."
   ].filter(Boolean);
 
@@ -147,7 +147,7 @@ function buildVerifierPrompt({
     proposedPassedChecks.length > 0
       ? "For each check in proposed_passed_checks, include its check_id in confirmed_passed_check_ids ONLY if direct workspace evidence proves the check is now passed, waiting_on_owner, or superseded."
       : "",
-    "SPEED & FOCUS BUDGET: Inspect only the specific cited files/claims (and 1-2 quick web checks if external claims are disputed), then emit your final JSON immediately.",
+    "SPEED & FOCUS BUDGET: Inspect only the specific cited files/claims, and run targeted web checks whenever external facts, docs, CLI/API flags, pricing, or citations are disputed or unverified, then emit your final JSON immediately.",
     "Return ONLY valid JSON matching the required schema.",
     "",
     JSON.stringify(
@@ -270,8 +270,9 @@ export function runReview({
   const effectiveWeb = web !== null && web !== undefined ? Boolean(web) : (cfg.reviewer?.web !== undefined ? Boolean(cfg.reviewer.web) : true);
   const revTimeoutMs = timeoutMs || cfg.reviewer?.timeout_ms || 180_000;
   const verTimeoutMs = timeoutMs || cfg.verifier?.timeout_ms || 120_000;
-  const blindContext = buildBlindContext(existingDoc);
-  const ontologyContext = buildCompactOntologyContext(existingDoc);
+  const contextQuery = `${goal}\n${workItem || ""}\n${proposal}`.slice(0, 1600);
+  const blindContext = buildBlindContext(existingDoc, { query: contextQuery });
+  const ontologyContext = buildCompactOntologyContext(existingDoc, { query: contextQuery });
   const startAll = Date.now();
   const overallDeadline = totalTimeoutMs ? startAll + totalTimeoutMs : null;
   const remainingTimeout = (capMs) => {
@@ -395,7 +396,9 @@ export function runReview({
         query: `${goal}\n${workItem || ""}\n${proposal}`.slice(0, 1200),
         config: cfg,
         evidenceDir: effectiveEvidenceDir,
-        limit: 6,
+        limit: 4,
+        minHits: 2,
+        requireTitleOrSubject: true,
         timeoutMs: cfg.landscape?.timeout_ms || 2200,
         transport: landscapeTransport
       });
@@ -506,9 +509,10 @@ export function runReview({
     needsVerifier = Boolean(
       validVerdict &&
         ((inv.verdict === "challenge" && obj.impact === "material") ||
+          inv.verdict === "retract_prior" ||
           proposedPassedChecks.length > 0 ||
           (panelSummary?.agreement === "split") ||
-          (inv.verdict === "clear" && (priorFailedChecks.length > 0 || phase === "committing")))
+          (inv.verdict === "clear" && phase === "committing"))
     );
     const canRunVerifier = Boolean(runtime.verifierId);
 

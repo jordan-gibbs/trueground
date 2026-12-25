@@ -297,6 +297,7 @@ trueground config set hooks.default_level normal       # normal, low (periodic d
 trueground config set hooks.low_every_n_turns 5        # in low mode: review every N significant turns
 trueground config set hooks.low_interval_minutes 15    # in low mode: or after N minutes of active work
 trueground config set hooks.skip_subagents true        # skip subagent Stop hooks; audit their work on main turns
+trueground config set hooks.skip_automated true        # skip scheduled/headless cron prompts automatically
 trueground config set hooks.isolate_by_session false   # set true to isolate separate chats inside a shared folder
 ```
 

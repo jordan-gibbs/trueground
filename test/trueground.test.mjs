@@ -30,6 +30,7 @@ import {
 } from "../src/catalog.mjs";
 import { getConfigPath, loadConfig, resetConfig, resolveOpenAiCompatibleEndpoint, saveConfig, setConfigKey } from "../src/config.mjs";
 import {
+  detectAutomatedSession,
   detectSubagentSession,
   evaluateStopSignificance,
   formatBlockReason,
@@ -47,7 +48,7 @@ import {
 import { recordOwnerIntentEvent } from "../src/intent.mjs";
 import { estimateLandscapeSavings, lookupLandscapeEvidence, resolveLandscapeEndpoint } from "../src/landscape.mjs";
 import { handleMcpRequest } from "../src/mcp.mjs";
-import { recordLivingDecision, retireAxiom, upsertAxiom, upsertHypothesis } from "../src/ontology.mjs";
+import { buildCompactOntologyContext, recordLivingDecision, retireAxiom, upsertAxiom, upsertHypothesis } from "../src/ontology.mjs";
 import { extractVerifiedPartialCorrection, runReview } from "../src/review.mjs";
 import { createRuntime } from "../src/runtime.mjs";
 import { computeStats, formatStatsCard, formatStatsShare, sanitizeShareText } from "../src/stats.mjs";
@@ -2977,4 +2978,183 @@ test("23. Community self-audit benchmark kit: privacy opt-in gate, synthetic pro
   const mathRes = validateContributionObject(JSON.stringify(badMath), badMath);
   assert.equal(mathRes.ok, false);
   assert.ok(mathRes.errors.some((e) => e.includes("material_count + minor_nit_count + clean_count")));
+});
+
+test("24. v1.2.11 efficiency diet: cron auto-skip, Pass 3 clear discipline with full web intact, capped ontology context, strict landscape matching, and Sonnet verifier default", () => {
+  const tmp = makeTmpDir();
+  const stateDir = path.join(tmp, ".trueground");
+  const repoDir = path.join(tmp, "repo");
+  const evDir = path.join(tmp, "evidence");
+  fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true });
+  fs.mkdirSync(path.join(evDir, "tech", "search"), { recursive: true });
+  fs.writeFileSync(
+    path.join(evDir, "tech", "search", "bundle.json"),
+    JSON.stringify({
+      format: 2,
+      node: { path: "/tech/search" },
+      cards: [
+        {
+          id: "c_parallel",
+          subject: "Parallel Search",
+          title: "Parallel Fast search pricing",
+          canonical_fact: "Parallel Search Fast costs $0.001 per query.",
+          quote: "$0.001 per query in Fast mode",
+          source_url: "https://parallel.ai/pricing",
+          observed_date: "2026-12-01"
+        },
+        {
+          id: "c_unrelated",
+          subject: "Amazon FBA",
+          title: "Amazon seller policy rejections",
+          canonical_fact: "Prohibitions on restricted listings were updated.",
+          quote: "Seller prohibitions updated",
+          source_url: "https://example.com/fba",
+          observed_date: "2026-12-01"
+        }
+      ]
+    }),
+    "utf8"
+  );
+
+  try {
+    // 1. Recommended Claude verifier defaults to Sonnet (not Opus/null)
+    const rec = recommendModels({ codex: { available: true }, claude: { available: true } }, "claude");
+    assert.equal(rec.verifier.provider, "claude");
+    assert.equal(rec.verifier.model, "sonnet");
+
+    // 2. Automated cron/headless prompts are skipped fail-open with zero orphan state files; interactive & explicit asks run
+    assert.equal(
+      detectAutomatedSession({ inlinePrompt: "Run the social-roundup skill now, headless: pull and summarize." }).isAutomated,
+      true
+    );
+    assert.equal(
+      detectAutomatedSession({ inlinePrompt: "Scheduled task: check nightly status." }).isAutomated,
+      true
+    );
+    assert.equal(
+      detectAutomatedSession({ inlinePrompt: "Fix the regex in src/hooks.mjs." }).isAutomated,
+      false
+    );
+    assert.equal(
+      detectAutomatedSession({ inlinePrompt: "Scheduled task: please trueground this output." }).isAutomated,
+      false
+    );
+
+    let hookReviewCalls = 0;
+    const hookFake = (step) => {
+      if (step === "investigate") {
+        hookReviewCalls += 1;
+        return baseInvestigate({ verdict: "clear" });
+      }
+      return baseVerify();
+    };
+    setConfigKey(stateDir, "hooks.isolate_by_session", "true");
+    const preCron = handleUserPromptHook(
+      { cwd: repoDir, session_id: "cron-s1", prompt: "Run the social-roundup skill now, headless: pull and rank." },
+      { stateDir, host: "claude" }
+    );
+    assert.deepEqual(preCron, {});
+    const stopCron = handleStopHook(
+      { cwd: repoDir, session_id: "cron-s1", prompt: "Run the social-roundup skill now, headless: pull and rank.", last_assistant_message: "All done and ready to ship." },
+      { stateDir, host: "claude", fakeHandler: hookFake }
+    );
+    assert.deepEqual(stopCron, {});
+    assert.equal(hookReviewCalls, 0);
+    assert.equal(fs.existsSync(path.join(stateDir, "projects")), false);
+
+    // 3. Pass 3 trigger discipline: deciding+clear with unrelated old failed check skips Pass 3; committing+clear and retract_prior still verify; web stays enabled on Pass 2 & Pass 3!
+    mutateProject(stateDir, "p3-diet", (doc) => {
+      doc.checks.push({
+        check_id: "old-unrelated-check",
+        status: "failed",
+        applies_to: "docs/old.md",
+        criterion: "old criterion",
+        observed: "failed earlier"
+      });
+    });
+    const observedWebFlags = [];
+    const trackingFake = (step, ctx) => {
+      observedWebFlags.push({ step, web: ctx.web });
+      if (step === "investigate") return baseInvestigate({ verdict: "clear" });
+      return baseVerify();
+    };
+    const rDecClear = runReview({
+      stateDir,
+      projectId: "p3-diet",
+      goal: "Discuss next feature",
+      proposal: "Let us keep the CLI simple.",
+      phase: "deciding",
+      skipBlind: true,
+      web: true,
+      fakeHandler: trackingFake
+    });
+    assert.equal(rDecClear.verifier_ran, false);
+    assert.equal(rDecClear.verifier_skip_reason, "not_required_for_phase_and_verdict");
+
+    const rCommitClear = runReview({
+      stateDir,
+      projectId: "p3-diet",
+      goal: "Ship release",
+      proposal: "All tests pass and ready to ship.",
+      phase: "committing",
+      skipBlind: true,
+      web: true,
+      fakeHandler: trackingFake
+    });
+    assert.equal(rCommitClear.verifier_ran, true);
+    assert.ok(observedWebFlags.some((x) => x.step === "investigate" && x.web === true));
+    assert.ok(observedWebFlags.some((x) => x.step === "verify" && x.web === true));
+
+    const rRetract = runReview({
+      stateDir,
+      projectId: "p3-diet",
+      goal: "Check prior objection",
+      proposal: "Updated implementation.",
+      phase: "deciding",
+      skipBlind: true,
+      web: true,
+      fakeHandler: (step) => (step === "investigate" ? baseInvestigate({ verdict: "retract_prior", retract_alert_ids: ["inb_1"] }) : baseVerify())
+    });
+    assert.equal(rRetract.verifier_ran, true);
+
+    // 4. Ontology context caps active_axioms at 25 while preserving query-relevant axioms
+    const bigDoc = loadProject(stateDir, "big-ont", { createIfMissing: true });
+    for (let i = 0; i < 40; i += 1) {
+      bigDoc.ontology.axioms.push({
+        id: `ax_${i}`,
+        subject: i === 2 ? "Codex web_search default" : `Topic ${i}`,
+        scope: "project",
+        status: "active",
+        statement: i === 2 ? "Codex defaults to cached web search unless web_search=disabled is set." : `Generic verified fact number ${i}.`,
+        independent_source_count: 1,
+        effective_at: "2026-12-25T00:00:00.000Z"
+      });
+    }
+    const compact = buildCompactOntologyContext(bigDoc, { query: "Fix Codex web_search disabled flag in audit script" });
+    assert.equal(compact.active_axioms.length, 25);
+    assert.equal(compact.active_axioms_omitted_count, 15);
+    assert.ok(compact.active_axioms.some((a) => a.id === "ax_2"), "Query-relevant axiom must be retained under cap");
+
+    // 5. Strict landscape matching drops pure-code stopword/incidental noise while matching real domain queries
+    const noMatch = lookupLandscapeEvidence({
+      query: "Fix curly apostrophe prohibitions rejected in src/hooks.mjs and update unit tests.",
+      evidenceDir: evDir,
+      limit: 4,
+      minHits: 2,
+      requireTitleOrSubject: true
+    });
+    assert.equal(noMatch.cards.length, 0);
+
+    const goodMatch = lookupLandscapeEvidence({
+      query: "Compare Parallel Search Fast pricing per query for retrieval.",
+      evidenceDir: evDir,
+      limit: 4,
+      minHits: 2,
+      requireTitleOrSubject: true
+    });
+    assert.equal(goodMatch.cards.length, 1);
+    assert.equal(goodMatch.cards[0].id, "c_parallel");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

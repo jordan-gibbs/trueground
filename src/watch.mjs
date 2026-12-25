@@ -96,20 +96,77 @@ export function loadLocalEvidenceStore(evidenceDir) {
   return { cards, domains: Array.from(domains).sort() };
 }
 
-export function searchLocalEvidence(evidenceDir, query, { limit = 10 } = {}) {
+const EVIDENCE_STOPWORDS = new Set([
+  "the", "and", "for", "that", "with", "this", "from", "are", "was", "were", "have", "has", "had",
+  "not", "but", "you", "your", "our", "can", "will", "all", "any", "its", "into", "onto", "about",
+  "after", "before", "when", "what", "which", "where", "there", "their", "they", "them", "then",
+  "than", "only", "also", "just", "more", "most", "very", "some", "such", "been", "being", "would",
+  "could", "should", "does", "did", "done", "make", "made", "use", "used", "using", "run", "running",
+  "file", "files", "code", "test", "tests", "pass", "passed", "passing", "check", "checks", "turn",
+  "turns", "true", "false", "null", "undefined", "none", "yes", "now", "here", "line", "lines",
+  "update", "updated", "change", "changed", "fix", "fixed", "add", "added", "remove", "removed",
+  "show", "read", "write", "edit", "work", "working", "local", "repo", "git", "commit", "push",
+  "branch", "json", "text", "output", "input", "error", "errors", "status", "summary", "review",
+  "session", "chat", "agent", "agents", "user", "owner", "goal", "goals", "task", "tasks", "step",
+  "steps", "note", "notes", "new", "old", "per", "via", "set", "get", "keep", "clean", "ready",
+  "ship", "build", "built", "live", "verified", "verify", "report", "data", "script", "scripts",
+  "model", "models", "default", "config", "flag", "flags", "hook", "hooks", "prompt", "prompts"
+]);
+
+function tokenizeEvidence(text) {
+  const raw = String(text || "").toLowerCase().match(/[a-z0-9][a-z0-9._/-]{1,}/g) || [];
+  const out = [];
+  for (const tok of raw) {
+    const clean = tok.replace(/^[._/-]+|[._/-]+$/g, "");
+    if (clean.length < 2 || EVIDENCE_STOPWORDS.has(clean)) continue;
+    if (/^\d+$/.test(clean) && clean.length < 4) continue;
+    out.push(clean);
+  }
+  return Array.from(new Set(out));
+}
+
+export function searchLocalEvidence(
+  evidenceDir,
+  query,
+  { limit = 10, minHits = null, requireTitleOrSubject = false } = {}
+) {
   const store = loadLocalEvidenceStore(evidenceDir);
-  const terms = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
-  if (terms.length === 0) return { domains: store.domains, matches: [] };
+  const terms = tokenizeEvidence(query);
+  if (terms.length === 0) return { domains: store.domains, total_cards: store.cards.length, matches: [] };
+  const querySet = new Set(terms);
+  const effMinHits = Number.isInteger(minHits) && minHits > 0
+    ? Math.min(minHits, terms.length)
+    : 1;
   const scored = [];
   for (const card of store.cards) {
-    const hay = `${card.domain} ${card.subject} ${card.title} ${card.canonical_fact} ${card.quote}`.toLowerCase();
-    let hits = 0;
+    const subjectTokens = tokenizeEvidence(card.subject);
+    const headerRaw = `${card.domain} ${card.subject} ${card.title}`.toLowerCase();
+    const headerTokens = new Set(tokenizeEvidence(headerRaw));
+    const bodyRaw = `${card.canonical_fact} ${card.quote}`.toLowerCase();
+    const bodyTokens = new Set(tokenizeEvidence(bodyRaw));
+    let headerHits = 0;
+    let bodyHits = 0;
     for (const t of terms) {
-      if (hay.includes(t)) hits += 1;
+      const hasCompound = /[._/-]/.test(t) && t.length >= 4;
+      const inHeader = headerTokens.has(t) || (hasCompound && headerRaw.includes(t));
+      if (inHeader) {
+        headerHits += 1;
+      } else if (bodyTokens.has(t) || (hasCompound && bodyRaw.includes(t))) {
+        bodyHits += 1;
+      }
     }
-    if (hits > 0) scored.push({ card, hits });
+    const distinctHits = headerHits + bodyHits;
+    if (distinctHits < effMinHits) continue;
+    const fullSubjectMatch = subjectTokens.length > 0 && subjectTokens.every((st) => querySet.has(st));
+    const score = headerHits * 3 + bodyHits + (fullSubjectMatch ? 3 : 0);
+    if (requireTitleOrSubject) {
+      const strongHeader = headerHits >= 2 && score >= 7;
+      const strongSubject = fullSubjectMatch && distinctHits >= 3 && score >= 6;
+      if (!strongHeader && !strongSubject) continue;
+    }
+    scored.push({ card, score, headerHits, distinctHits });
   }
-  scored.sort((a, b) => b.hits - a.hits);
+  scored.sort((a, b) => (b.score - a.score) || (b.headerHits - a.headerHits) || (b.distinctHits - a.distinctHits));
   return {
     domains: store.domains,
     total_cards: store.cards.length,

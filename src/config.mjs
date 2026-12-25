@@ -117,6 +117,7 @@ export function defaultConfig() {
       low_every_n_turns: 5,
       low_interval_minutes: 15,
       skip_subagents: true,
+      skip_automated: true,
       block_on_minor: false,
       require_clear_on_commit: true,
       skip_blind_on_stop: true,

@@ -212,6 +212,36 @@ export function detectSubagentSession({
   return { isSubagent: false, reason: "main_or_ambiguous_session" };
 }
 
+const AUTOMATED_PROMPT_RE = /^(?:Run\s+the\s+[^\n]{1,80}\s+skill\s+now,?\s*headless\b|You\s+are\s+running\s+an\s+automated\b|Scheduled\s+task:|Cron\s+job:|\[automated\]|\[cron\])/i;
+
+/**
+ * Fail-open detector for scheduled/headless cron automation prompts so recurring
+ * background jobs do not burn review tokens or create orphan session files.
+ * Normal interactive prompts always return isAutomated=false.
+ */
+export function detectAutomatedSession({ payload = {}, parsed = null, inlinePrompt = "" } = {}) {
+  const inline = String(inlinePrompt || "").trim();
+  if (inline && isExplicitTruegroundAsk(inline)) {
+    return { isAutomated: false, reason: "explicit_trueground_ask" };
+  }
+  if (
+    payload?.automated === true ||
+    payload?.is_cron === true ||
+    String(payload?.trigger || "").toLowerCase() === "cron" ||
+    String(payload?.source || "").toLowerCase() === "cron"
+  ) {
+    return { isAutomated: true, reason: "payload_automated_flag" };
+  }
+  const firstOwner = parsed && Array.isArray(parsed.ownerMessages) && parsed.ownerMessages.length > 0
+    ? String(parsed.ownerMessages[0] || "").trim()
+    : "";
+  const candidate = firstOwner || inline;
+  if (candidate && AUTOMATED_PROMPT_RE.test(candidate)) {
+    return { isAutomated: true, reason: "automated_cron_prompt" };
+  }
+  return { isAutomated: false, reason: "interactive_session" };
+}
+
 export function isExplicitTruegroundAsk(text) {
   const s = String(text || "").replace(/[\u2018\u2019]/g, "'").trim();
   if (!s) return false;
@@ -768,6 +798,9 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, host = nul
   if (preCfg.hooks?.skip_subagents !== false && detectSubagentSession({ payload, hookHost, inlinePrompt: prompt }).isSubagent) {
     return hookHost === "cursor" ? { continue: true } : {};
   }
+  if (preCfg.hooks?.skip_automated !== false && detectAutomatedSession({ payload, inlinePrompt: prompt }).isAutomated) {
+    return hookHost === "cursor" ? { continue: true } : {};
+  }
 
   const sid = resolvePayloadSessionId(payload);
   const resolved = resolveStateAndProjectForCwd(cwd, stateDir, sid, (sd) => loadConfig(sd));
@@ -1061,7 +1094,7 @@ export function handleStopHook(payload = {}, { stateDir = null, host = null, fak
     : (typeof payload.prompt === "string" ? payload.prompt.trim() : "");
   const inlinePrompt = rawInlinePrompt && !isSystemWrapperPrompt(rawInlinePrompt) ? rawInlinePrompt : "";
 
-  // Check subagent skip BEFORE pinning/creating a session project file so subagents leave zero state clutter.
+  // Check subagent and automated cron skips BEFORE pinning/creating a session project file so they leave zero state clutter.
   if (preCfg.hooks?.skip_subagents !== false) {
     const subCheck = detectSubagentSession({
       payload,
@@ -1072,6 +1105,10 @@ export function handleStopHook(payload = {}, { stateDir = null, host = null, fak
       inlinePrompt
     });
     if (subCheck.isSubagent) return {};
+  }
+  if (preCfg.hooks?.skip_automated !== false) {
+    const autoCheck = detectAutomatedSession({ payload, parsed, inlinePrompt });
+    if (autoCheck.isAutomated) return {};
   }
 
   const resolved = resolveStateAndProjectForCwd(cwd, stateDir, sid, (sd) => loadConfig(sd));

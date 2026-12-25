@@ -172,6 +172,8 @@ export function lookupLandscapeEvidence({
   config = null,
   evidenceDir = null,
   limit = 6,
+  minHits = null,
+  requireTitleOrSubject = false,
   timeoutMs = 2200,
   transport = null,
   env = process.env
@@ -202,7 +204,7 @@ export function lookupLandscapeEvidence({
   const effEvDir = evidenceDir || config?.evidence_dir || null;
   if (effEvDir) {
     try {
-      const local = searchLocalEvidence(effEvDir, cleanQuery, { limit });
+      const local = searchLocalEvidence(effEvDir, cleanQuery, { limit, minHits, requireTitleOrSubject });
       for (const d of local.domains || []) domains.add(d);
       for (const m of local.matches || []) {
         const key = m.id || `${m.domain}:${m.canonical_fact.slice(0, 80)}`;

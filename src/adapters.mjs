@@ -384,8 +384,8 @@ export function recommendModels(providers, primaryHost = "claude") {
     if (has("codex") && has("claude")) {
       return {
         reviewer: { provider: "codex", model: "gpt-6.3-astra", reasoning_effort: "medium" },
-        verifier: { provider: "claude", model: null, reasoning_effort: null, enabled: true },
-        note: "Cross-model pair: Codex reviews work in read-only sandbox, Claude independently verifies."
+        verifier: { provider: "claude", model: "sonnet", reasoning_effort: null, enabled: true },
+        note: "Cross-model pair: Codex reviews work in read-only sandbox, Claude Sonnet independently verifies."
       };
     }
     if (has("codex")) {
@@ -406,15 +406,15 @@ export function recommendModels(providers, primaryHost = "claude") {
   if (has("codex") && has("claude")) {
     return {
       reviewer: { provider: "codex", model: "gpt-6.3-astra", reasoning_effort: "medium" },
-      verifier: { provider: "claude", model: null, reasoning_effort: null, enabled: true },
-      note: "Cross-model pair: Codex Astra reviews work in read-only sandbox, Claude independently verifies."
+      verifier: { provider: "claude", model: "sonnet", reasoning_effort: null, enabled: true },
+      note: "Cross-model pair: Codex Astra reviews work in read-only sandbox, Claude Sonnet independently verifies."
     };
   }
   if (has("claude") && has("gemini")) {
     return {
       reviewer: { provider: "gemini", model: null, reasoning_effort: null },
-      verifier: { provider: "claude", model: null, reasoning_effort: null, enabled: true },
-      note: "Cross-model pair: Gemini reviews in read-only plan mode, Claude verifies."
+      verifier: { provider: "claude", model: "sonnet", reasoning_effort: null, enabled: true },
+      note: "Cross-model pair: Gemini reviews in read-only plan mode, Claude Sonnet verifies."
     };
   }
   if (has("claude")) {
