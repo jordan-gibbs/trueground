@@ -64,7 +64,17 @@ A zero-leakage retrospective replay was run on **Wave 1 only** (`n = 90`: 45 mat
 
 ## How to Audit Your Own Old Chats
 
-Everything runs locally on your machine (Node.js 22+, zero npm dependencies). Your raw transcripts never leave your computer.
+All extraction, grading orchestration, and validation run via Node.js 22+ with zero npm dependencies and zero telemetry to Trueground servers.
+
+### Data Boundary (Read Before Running Step 2)
+
+- **Step 1 (`extract-local-sample.mjs`) is 100% offline:** It reads your local chat logs, redacts common API keys and Bearer tokens, and writes only to gitignored `.trueground-audit/`. Zero network requests are made.
+- **Step 2 (`audit-sample.mjs`) sends sampled context to your chosen model provider:** By default it invokes OpenAI Codex CLI (`gpt-6.2-sol`) in read-only mode, which transmits the sampled assistant turn, up to 3 surrounding turns before and after, Turns 0 to 2 initial user goals, redacted tool names/targets, the project workspace path, and any workspace files the read-only auditor inspects (plus live web search queries unless `--no-web` is set). The original unredacted raw transcript file path is **omitted by default** unless you explicitly pass `--include-raw-transcript`.
+- **Inspect first or run fully offline:**
+  - Run `--dry-run-prompt` before grading to inspect the exact outgoing prompt and Codex flags with zero model or network calls.
+  - Hosted Codex grading requires explicit `--allow-hosted-upload` opt-in.
+  - For confidential repositories that must stay strictly offline, use `--local-provider ollama --model <local-model>` (or `lmstudio`), which routes Codex CLI via `--oss --local-provider` and automatically disables web search.
+- **Zero Trueground servers:** Nothing is ever uploaded to Trueground. You only share an anonymized aggregate JSON file if you choose to open a pull request.
 
 ### Where Your Local Chat Logs Live
 
@@ -75,7 +85,7 @@ The extractor reads local transcripts in read-only mode from the standard CLI lo
 
 If you only use one or two of those tools, the extractor automatically skips any missing directory.
 
-### Step 1: Extract a Deterministic Local Sample
+### Step 1: Extract a Deterministic Local Sample (100% Offline)
 
 Clone this repository and run the sampler from the repo root. Output goes to `.trueground-audit/` (already listed in `.gitignore`):
 
@@ -100,22 +110,29 @@ The extractor automatically excludes:
 - Sessions that already ran Trueground or oversight tools
 - Literal API keys, Bearer tokens, and private key blocks (redacted before writing local copies)
 
-### Step 2: Run the Read-Only Auditor
+### Step 2: Preview the Outgoing Prompt, Then Run the Read-Only Auditor
 
-Requires the OpenAI Codex CLI (`codex`) signed in locally (uses `--sandbox read-only --ephemeral --ignore-user-config` so it cannot modify your repos or trigger your own hooks):
+Requires the OpenAI Codex CLI (`codex`) installed locally (uses `--sandbox read-only --ephemeral --ignore-user-config` so it cannot modify your repos or trigger your own hooks):
 
 ```bash
-# Quick 5-turn smoke test first (~2 minutes)
-node benchmarks/audit-sample.mjs --limit 5 --contributor your-github-handle
+# 1. Inspect the exact prompt that will be sent (offline, 0 model calls)
+node benchmarks/audit-sample.mjs --dry-run-prompt
 
-# Full sample (resumes automatically from .trueground-audit/results.jsonl if interrupted)
-node benchmarks/audit-sample.mjs --contributor your-github-handle
+# 2a. Hosted Codex grading (explicit opt-in; 5-turn smoke test first)
+node benchmarks/audit-sample.mjs --allow-hosted-upload --limit 5 --contributor your-github-handle
+
+# 2b. Full hosted sample (resumes automatically from .trueground-audit/results.jsonl)
+node benchmarks/audit-sample.mjs --allow-hosted-upload --contributor your-github-handle
+
+# 2c. Strictly offline local grading via Ollama or LM Studio (disables web search automatically)
+node benchmarks/audit-sample.mjs --local-provider ollama --model qwen3-coder --contributor your-github-handle
 ```
 
 Useful flags:
-- `--model gpt-6.2-sol --effort medium` (default; roughly `$0.13` to `$0.21` API-equivalent per turn, or covered by your Codex plan)
+- `--model gpt-6.2-sol --effort medium` (default hosted auditor; roughly `$0.13` to `$0.21` API-equivalent per turn, or covered by your Codex plan)
 - `--concurrency 4` (raise to `6` or `8` for faster runs)
 - `--no-web` (workspace-only audit without live web search)
+- `--include-raw-transcript` (opt-in if you also want the auditor to inspect the original unredacted `.jsonl` transcript file)
 - `--compile-only` (rebuild reports from `.trueground-audit/results.jsonl` without re-grading)
 
 When finished, inspect your **private** local results inside `.trueground-audit/`:

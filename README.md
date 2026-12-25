@@ -336,17 +336,20 @@ trueground uninstall --scope local
 
 ## Audit Your Own Chats & Contribute Data
 
-Want to measure how often your own coding agents slip in your historical Claude Code, Codex CLI, or Antigravity sessions and help grow a multi-developer open dataset? Everything runs privately on your machine with zero npm dependencies:
+Want to measure how often your own coding agents slip in your historical Claude Code, Codex CLI, or Antigravity sessions and help grow a multi-developer open dataset? Extraction runs 100% offline with zero npm dependencies and zero telemetry to Trueground servers. Grading sends sampled redacted turn excerpts and read workspace snippets to whichever model provider you choose: inspect the exact prompt first with `--dry-run-prompt`, opt in to hosted Codex grading with `--allow-hosted-upload`, or grade fully offline with `--local-provider ollama` (or `lmstudio`):
 
 ```bash
 git clone https://github.com/jordan-gibbs/trueground.git
 cd trueground
 node benchmarks/extract-local-sample.mjs --days 90 --turns-per-platform 30
-node benchmarks/audit-sample.mjs --contributor your-github-handle
+node benchmarks/audit-sample.mjs --dry-run-prompt
+node benchmarks/audit-sample.mjs --allow-hosted-upload --contributor your-github-handle
+# Or strictly offline via Ollama:
+# node benchmarks/audit-sample.mjs --local-provider ollama --model qwen3-coder --contributor your-github-handle
 node benchmarks/validate-contribution.mjs .trueground-audit/contribution-your-github-handle-*.json
 ```
 
-Raw transcripts, case ledgers, paths, and repo names stay strictly local in `.trueground-audit/` (gitignored). Only the validator-checked aggregate JSON under [`benchmarks/contributions/`](https://github.com/jordan-gibbs/trueground/tree/main/benchmarks/contributions) is submitted by PR. Full instructions and baseline tables live in [`benchmarks/README.md`](https://github.com/jordan-gibbs/trueground/tree/main/benchmarks).
+Extracted samples, case ledgers, paths, and repo names stay in gitignored `.trueground-audit/`. Only the validator-checked aggregate JSON under [`benchmarks/contributions/`](https://github.com/jordan-gibbs/trueground/tree/main/benchmarks/contributions) is submitted by PR. Full privacy boundaries, instructions, and baseline tables live in [`benchmarks/README.md`](https://github.com/jordan-gibbs/trueground/tree/main/benchmarks).
 
 ## Tests
 

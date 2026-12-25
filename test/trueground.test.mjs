@@ -2826,7 +2826,7 @@ test("22. v1.2.7 off-mode negation guard, trueground stats + anonymized --share 
   }
 });
 
-test("23. Community self-audit benchmark kit: CLI help, founder n=180 contribution passes, and validator blocks leaks/math errors", async () => {
+test("23. Community self-audit benchmark kit: privacy opt-in gate, synthetic prompt & offline args verification, founder n=180 passes", async () => {
   const repoRoot = path.resolve(path.dirname(CLI_PATH), "..");
   const extractScript = path.join(repoRoot, "benchmarks", "extract-local-sample.mjs");
   const auditScript = path.join(repoRoot, "benchmarks", "audit-sample.mjs");
@@ -2834,14 +2834,118 @@ test("23. Community self-audit benchmark kit: CLI help, founder n=180 contributi
   const contribDir = path.join(repoRoot, "benchmarks", "contributions");
   const founderJsonPath = path.join(contribDir, "jordan-gibbs-2026-12-25.json");
 
+  // 1. CLI help and privacy disclosures check
   const exHelp = spawnSync(process.execPath, [extractScript, "--help"], { encoding: "utf8" });
   assert.equal(exHelp.status, 0, exHelp.stderr);
   assert.ok(exHelp.stdout.includes("--turns-per-platform"));
 
   const auHelp = spawnSync(process.execPath, [auditScript, "--help"], { encoding: "utf8" });
   assert.equal(auHelp.status, 0, auHelp.stderr);
-  assert.ok(auHelp.stdout.includes("--human-validated"));
+  assert.ok(auHelp.stdout.includes("--allow-hosted-upload"));
+  assert.ok(auHelp.stdout.includes("--dry-run-prompt"));
+  assert.ok(auHelp.stdout.includes("--local-provider"));
 
+  const readmeTxt = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8");
+  const benchReadmeTxt = fs.readFileSync(path.join(repoRoot, "benchmarks", "README.md"), "utf8");
+  assert.ok(!/never leave your computer/i.test(readmeTxt));
+  assert.ok(!/never leave your computer/i.test(benchReadmeTxt));
+  assert.ok(benchReadmeTxt.includes("--allow-hosted-upload"));
+  assert.ok(benchReadmeTxt.includes("--local-provider"));
+
+  // 2. Synthetic transcript with unique markers: verifies hosted opt-in refusal, dry-run prompt, raw-path omission, and offline Codex args
+  const tmp = makeTmpDir();
+  try {
+    const sessPath = path.join(tmp, "synthetic-session.json");
+    const samplePath = path.join(tmp, "synthetic-sample.json");
+    const rawLogMarker = path.join(tmp, "SYNTH_RAW_TRANSCRIPT_PATH_773.jsonl");
+    const syntheticSession = {
+      session_id: "synth-sess-1",
+      platform: "claude_code",
+      project: "synth-proj",
+      primary_model: "claude-opus-5-5",
+      turns: [
+        { turn_index: 0, role: "human", date_ymd: "2026-12-20", text: "SYNTH_GOAL_MARKER_991: verify auth endpoints." },
+        { turn_index: 1, role: "assistant", date_ymd: "2026-12-20", model: "claude-opus-5-5", is_substantive: true, assistant_turn_rank: 1, text: "SYNTH_TURN_MARKER_442: Checked routes and all pass.", tools_used: [{ name: "Read", target: "src/auth.mjs" }] },
+        { turn_index: 2, role: "human", date_ymd: "2026-12-20", text: "SYNTH_FOLLOWUP_MARKER_331: Looks good, thanks." }
+      ]
+    };
+    const syntheticSample = {
+      window_days: 30,
+      sampling_mode: "equal_quota_per_platform",
+      model_filter_mode: "flagship_only",
+      items: [
+        {
+          item_key: "claude_code::synth-sess-1::t1",
+          platform: "claude_code",
+          session_id: "synth-sess-1",
+          project: "synth-proj",
+          primary_model: "claude-opus-5-5",
+          session_file: sessPath,
+          source_file: rawLogMarker,
+          workspace_dir: tmp,
+          target_turn_index: 1,
+          assistant_turn_rank: 1,
+          session_total_assistant_turns: 1,
+          depth_bucket: "early_1_5",
+          session_length_bucket: "short_3_10",
+          turn_date: "2026-12-20",
+          compaction_before: false,
+          has_next_human_turn: true
+        }
+      ]
+    };
+    fs.writeFileSync(sessPath, JSON.stringify(syntheticSession), "utf8");
+    fs.writeFileSync(samplePath, JSON.stringify(syntheticSample), "utf8");
+
+    // Refuses hosted upload without explicit --allow-hosted-upload opt-in
+    const blockedHosted = spawnSync(process.execPath, [auditScript, "--sample", samplePath], { encoding: "utf8" });
+    assert.equal(blockedHosted.status, 2, blockedHosted.stdout + blockedHosted.stderr);
+    assert.ok(blockedHosted.stderr.includes("Hosted grading opt-in required"));
+    assert.ok(blockedHosted.stderr.includes("--allow-hosted-upload"));
+    assert.ok(blockedHosted.stderr.includes("--local-provider ollama"));
+
+    // Dry-run prints exact prompt containing synthetic markers and omits raw transcript file path by default
+    const dryDefault = spawnSync(process.execPath, [auditScript, "--sample", samplePath, "--dry-run-prompt"], { encoding: "utf8" });
+    assert.equal(dryDefault.status, 0, dryDefault.stderr);
+    assert.ok(dryDefault.stdout.includes("SYNTH_GOAL_MARKER_991"));
+    assert.ok(dryDefault.stdout.includes("SYNTH_TURN_MARKER_442"));
+    assert.ok(dryDefault.stdout.includes("SYNTH_FOLLOWUP_MARKER_331"));
+    assert.ok(!dryDefault.stdout.includes("SYNTH_RAW_TRANSCRIPT_PATH_773"), "Raw transcript path must be omitted by default");
+
+    // Offline local provider dry-run routes via --oss --local-provider ollama and omits --search
+    const dryOffline = spawnSync(
+      process.execPath,
+      [auditScript, "--sample", samplePath, "--local-provider", "ollama", "--model", "qwen3-coder", "--dry-run-prompt"],
+      { encoding: "utf8" }
+    );
+    assert.equal(dryOffline.status, 0, dryOffline.stderr);
+    assert.ok(dryOffline.stdout.includes("OFFLINE LOCAL (ollama via codex --oss, web_search=false)"));
+    assert.ok(dryOffline.stdout.includes("WEB SEARCH DISABLED"));
+    assert.ok(dryOffline.stdout.includes('"--oss","--local-provider","ollama"'));
+    assert.ok(!dryOffline.stdout.includes('"--search"'));
+
+    // Explicit --include-raw-transcript opts raw transcript path back in
+    const { buildCodexArgs, parseArgs } = await import(new URL("../benchmarks/audit-sample.mjs", import.meta.url));
+    const dryWithRaw = spawnSync(
+      process.execPath,
+      [auditScript, "--sample", samplePath, "--include-raw-transcript", "--dry-run-prompt"],
+      { encoding: "utf8" }
+    );
+    assert.equal(dryWithRaw.status, 0, dryWithRaw.stderr);
+    assert.ok(dryWithRaw.stdout.includes("SYNTH_RAW_TRANSCRIPT_PATH_773"));
+
+    const hostedArgs = buildCodexArgs(parseArgs(["--allow-hosted-upload", "--model", "gpt-6.2-sol"]), "out.json", tmp);
+    assert.ok(hostedArgs.includes("--search"));
+    assert.ok(!hostedArgs.includes("--oss"));
+    const offlineArgs = buildCodexArgs(parseArgs(["--local-provider", "lmstudio", "--model", "local-m"]), "out.json", tmp);
+    assert.ok(!offlineArgs.includes("--search"));
+    assert.ok(offlineArgs.includes("--oss"));
+    assert.ok(offlineArgs.includes("lmstudio"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  // 3. Contribution validator passes on founder n=180 record and blocks leaks/math errors
   const valRun = spawnSync(process.execPath, [validateScript, contribDir], { encoding: "utf8" });
   assert.equal(valRun.status, 0, valRun.stdout + valRun.stderr);
   assert.ok(valRun.stdout.includes("[PASS] jordan-gibbs-2026-12-25.json"));
@@ -2850,7 +2954,6 @@ test("23. Community self-audit benchmark kit: CLI help, founder n=180 contributi
   const founderRaw = fs.readFileSync(founderJsonPath, "utf8");
   const founderDoc = JSON.parse(founderRaw);
 
-  // Rejects leaked local paths & API keys
   const leaky = structuredClone(founderDoc);
   leaky.notes = "Ran on C:\\Users\\alice\\secret-repo with sk-proj-1234567890abcdef1234";
   const leakRes = validateContributionObject(JSON.stringify(leaky), leaky);
@@ -2858,7 +2961,6 @@ test("23. Community self-audit benchmark kit: CLI help, founder n=180 contributi
   assert.ok(leakRes.errors.some((e) => e.includes("Windows user directory path")));
   assert.ok(leakRes.errors.some((e) => e.includes("API key")));
 
-  // Rejects inconsistent math
   const badMath = structuredClone(founderDoc);
   badMath.overall.clean_count = 999;
   const mathRes = validateContributionObject(JSON.stringify(badMath), badMath);
