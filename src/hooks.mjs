@@ -212,6 +212,29 @@ export function detectSubagentSession({
   return { isSubagent: false, reason: "main_or_ambiguous_session" };
 }
 
+export function isExplicitTruegroundAsk(text) {
+  const s = String(text || "").trim();
+  if (!s) return false;
+  const triggerRe = /\b(trueground\s+(?:this|that|it|my|the|our)|run\s+trueground|ask\s+trueground)\b/i;
+  const m = triggerRe.exec(s);
+  if (!m) return false;
+  const before = s.slice(0, m.index).toLowerCase();
+  const clauseBefore = before.split(/[.!?\n;]/).pop() || "";
+  if (/\b(?:don'?t|do\s+not|never|not|stop|avoid|skip|without|no\s+need\s+to|refuse\s+to)\s+(?:ever\s+|please\s+|even\s+|automatically\s+)?(?:running\s+|asking\s+|calling\s+|using\s+)?$/i.test(clauseBefore.trim())) {
+    return false;
+  }
+  if (/\b(?:don'?t|do\s+not|never|stop)\b[^.!?\n;]{0,24}$/i.test(clauseBefore)) {
+    return false;
+  }
+  if (/^\s*(?:how|why|when|where|what|does|do|is|are|should\s+i|would\s+i)\b/i.test(s)) {
+    return false;
+  }
+  if (/\b(?:how\s+(?:do|to|can|would)|what\s+happens\s+(?:if|when)|why\s+(?:does|did|would))\b[^.!?\n;]{0,24}$/i.test(clauseBefore)) {
+    return false;
+  }
+  return true;
+}
+
 export function isTrivialReadOnlyCommand(cmd) {
   const s = String(cmd || "").trim();
   if (!s) return true;
@@ -636,8 +659,7 @@ export function evaluateStopSignificance({
   const shortAssentReply = (text) =>
     /^(?:100%(?=$|[\s,.!?;:])|(?:yes|yeah|yep|yup|agreed|agree|i\s+agree|i'?m\s+in|approved?|confirmed|lgtm|definitely|absolutely|totally|for sure|sounds good|do it|do that|go for it|go ahead|let'?s\s+(?:do it|go)|ship it|makes sense|spot on|right call|good call)\b)/i.test(String(text || "").trim());
 
-  const explicitTruegroundAsk =
-    /\b(trueground\s+(this|that|it|my|the|our)|run\s+trueground|ask\s+trueground)\b/i.test(usr);
+  const explicitTruegroundAsk = isExplicitTruegroundAsk(usr);
   const explicitAsk =
     explicitTruegroundAsk ||
     /\b(challenge\s+(this|that|it|me|my)|audit\s+(this|that|it|my|the)|fact[- ]?check|push\s*back|adversarial\s+review|verify\s+(this|that|whether|my|the))\b/i.test(usr);

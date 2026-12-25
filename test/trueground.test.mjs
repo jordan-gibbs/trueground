@@ -35,6 +35,7 @@ import {
   formatBlockReason,
   handleStopHook,
   handleUserPromptHook,
+  isExplicitTruegroundAsk,
   isSystemWrapperPrompt,
   isTrivialReadOnlyCommand,
   parseAntigravityTranscript,
@@ -49,6 +50,7 @@ import { handleMcpRequest } from "../src/mcp.mjs";
 import { recordLivingDecision, retireAxiom, upsertAxiom, upsertHypothesis } from "../src/ontology.mjs";
 import { extractVerifiedPartialCorrection, runReview } from "../src/review.mjs";
 import { createRuntime } from "../src/runtime.mjs";
+import { computeStats, formatStatsCard, formatStatsShare, sanitizeShareText } from "../src/stats.mjs";
 import { deriveSessionProjectId, loadProject, mutateProject, resolveStateAndProjectForCwd } from "../src/store.mjs";
 import { runDecisionWatches } from "../src/watch.mjs";
 import { createUiServer } from "../ui/server.mjs";
@@ -2667,6 +2669,155 @@ test("21. v1.2.5 per-chat off/low/normal levels, turn+time drift cadence, fail-o
       { stateDir, host: "antigravity", fakeHandler: clearFake, now: fakeNow }
     );
     assert.equal(reviewCalls, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("22. v1.2.7 off-mode negation guard, trueground stats + anonymized --share receipt, and MCP registry mcpName", () => {
+  const tmp = makeTmpDir();
+  const stateDir = path.join(tmp, ".trueground");
+  try {
+    // 1. Package metadata exposes mcpName matching Official MCP Registry ownership requirements.
+    const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    assert.equal(pkg.mcpName, "io.github.jordan-gibbs/trueground");
+
+    // 2. Negated prohibitions & how-to questions MUST stay silent in off mode; imperative asks still run.
+    const rejectedInOff = [
+      "Don't run trueground",
+      "Please do not ask trueground on this.",
+      "Never trueground this chat.",
+      "Stop running trueground.",
+      "How do I run trueground?",
+      "Quick question: how do I run trueground?",
+      "What happens if I run trueground?",
+      "Should I run trueground later?"
+    ];
+    for (const msg of rejectedInOff) {
+      assert.equal(isExplicitTruegroundAsk(msg), false, `Expected isExplicitTruegroundAsk=false for "${msg}"`);
+      const sig = evaluateStopSignificance({ latestUser: msg, latestAssistant: "All tests pass and ready to ship.", latestTurnTools: [], level: "off" });
+      assert.equal(sig.run, false, `Expected off mode to stay silent on "${msg}"`);
+      assert.equal(sig.reason, "session_level_off");
+    }
+    const allowedInOff = [
+      "trueground this",
+      "Please run trueground on this PR.",
+      "Can you trueground this?",
+      "Don't edit the tests. Now run trueground."
+    ];
+    for (const msg of allowedInOff) {
+      assert.equal(isExplicitTruegroundAsk(msg), true, `Expected isExplicitTruegroundAsk=true for "${msg}"`);
+      const sig = evaluateStopSignificance({ latestUser: msg, latestAssistant: "Done.", latestTurnTools: [], level: "off" });
+      assert.equal(sig.run, true, `Expected off mode to honor "${msg}"`);
+      assert.equal(sig.reason, "explicit_owner_ask");
+    }
+
+    // 3. Sanitizer strips local paths and redacts secrets before sharing without mangling https:// URLs.
+    const sanitized = sanitizeShareText(
+      "Leaked Bearer live_secret_token_987654321 in C:\\Users\\Jordan\\Documents\\repo\\src\\auth.mjs, /Users/alice/work/api.ts, see https://modelcontextprotocol.io/registry/quickstart"
+    );
+    assert.ok(!sanitized.includes("live_secret_token_987654321"));
+    assert.ok(!sanitized.includes("Jordan"));
+    assert.ok(!sanitized.includes("alice"));
+    assert.ok(sanitized.includes("src/auth.mjs"));
+    assert.ok(sanitized.includes("work/api.ts"));
+    assert.ok(sanitized.includes("https://modelcontextprotocol.io/registry/quickstart"));
+
+    // 4. Stats aggregation across multiple projects, --days window, terminal card, --share, and CLI execution.
+    const nowMs = Date.parse("2026-12-25T12:00:00.000Z");
+    const dayAgo = new Date(nowMs - 86_400_000).toISOString();
+    const tenDaysAgo = new Date(nowMs - 10 * 86_400_000).toISOString();
+    mutateProject(stateDir, "proj-a", (doc) => {
+      doc.reviews.push(
+        {
+          revision: 1,
+          timestamp: dayAgo,
+          verdict: "challenge",
+          route: "nudge_issued",
+          route_reason: "C:\\Users\\Jordan\\repo\\src\\health.mjs leaked dbDriver.",
+          objection: { category: "factual_error", anchor: "C:\\Users\\Jordan\\repo\\src\\health.mjs:4", reason: "C:\\Users\\Jordan\\repo\\src\\health.mjs leaked dbDriver." },
+          elapsed_ms: 62_000,
+          token_usage: { totals: { input_tokens: 100_000, cached_input_tokens: 75_000, output_tokens: 2000, provider_cost_usd: 0.15 } },
+          landscape: { cards_used: 4, savings: { est_tokens_saved: 9000, est_web_searches_avoided: 2 } }
+        },
+        {
+          revision: 2,
+          timestamp: dayAgo,
+          verdict: "challenge",
+          route: "retracted_by_verifier",
+          route_reason: "Pass 3 retracted false alarm.",
+          elapsed_ms: 48_000,
+          token_usage: { totals: { input_tokens: 50_000, cached_input_tokens: 40_000, output_tokens: 1000, provider_cost_usd: 0.08 } }
+        },
+        {
+          revision: 3,
+          timestamp: tenDaysAgo,
+          verdict: "clear",
+          route: "closed_silent",
+          route_reason: "Clean.",
+          elapsed_ms: 30_000,
+          token_usage: { totals: { input_tokens: 40_000, cached_input_tokens: 20_000, output_tokens: 800, provider_cost_usd: 0.05 } }
+        }
+      );
+    });
+    mutateProject(stateDir, "proj-b", (doc) => {
+      doc.reviews.push(
+        {
+          revision: 1,
+          timestamp: dayAgo,
+          verdict: "challenge",
+          route: "open_question",
+          partial_correction: { text: "Verified narrow factual slip." },
+          elapsed_ms: 55_000,
+          token_usage: { totals: { input_tokens: 60_000, cached_input_tokens: 45_000, output_tokens: 1200, provider_cost_usd: 0.1 } }
+        },
+        {
+          revision: 2,
+          timestamp: dayAgo,
+          verdict: "challenge",
+          route: "audit_only",
+          route_reason: "Minor wording nit.",
+          elapsed_ms: 40_000
+        }
+      );
+    });
+
+    const allStats = computeStats(stateDir, { nowMs });
+    assert.equal(allStats.projects_count, 2);
+    assert.equal(allStats.total_reviews, 5);
+    assert.equal(allStats.verified_catches, 1);
+    assert.equal(allStats.verified_partial_notes, 1);
+    assert.equal(allStats.false_alarms_retracted, 1);
+    assert.equal(allStats.clean_silent, 1);
+    assert.equal(allStats.minor_nits_unblocked, 1);
+    assert.equal(allStats.by_category.factual_error, 1);
+    assert.equal(allStats.landscape_savings.cards_used, 4);
+    assert.equal(allStats.landscape_savings.est_tokens_saved, 9000);
+
+    const weekStats = computeStats(stateDir, { days: 7, nowMs });
+    assert.equal(weekStats.total_reviews, 4);
+    assert.equal(weekStats.clean_silent, 0);
+
+    const card = formatStatsCard(allStats);
+    assert.ok(card.includes("Verified catches blocked:     1 (20% of reviews)"));
+    assert.ok(card.includes("False alarms self-retracted:  1"));
+    assert.ok(!card.includes("Jordan"));
+    assert.ok(!card.includes("\u2014"));
+
+    const share = formatStatsShare(allStats);
+    assert.ok(share.includes("1 verified catches blocked"));
+    assert.ok(share.includes("1 false alarms self-retracted by Pass 3"));
+    assert.ok(share.includes("src/health.mjs leaked dbDriver."));
+    assert.ok(!share.includes("Jordan"));
+    assert.ok(!share.includes("\u2014"));
+
+    const cliStats = spawnSync(process.execPath, [CLI_PATH, "stats", "--state", stateDir, "--share"], { encoding: "utf8" });
+    assert.equal(cliStats.status, 0, cliStats.stderr);
+    assert.ok(cliStats.stdout.includes("Trueground receipt"));
+
+    const cliStatsJson = spawnSync(process.execPath, [CLI_PATH, "stats", "--state", stateDir, "--json"], { encoding: "utf8" });
+    assert.equal(cliStatsJson.status, 0, cliStatsJson.stderr);
+    assert.equal(JSON.parse(cliStatsJson.stdout).total_reviews, 5);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

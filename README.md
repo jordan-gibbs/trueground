@@ -313,6 +313,8 @@ Inspect projects, approve draft decisions, resolve alerts with inline notes, bro
 
 ```bash
 trueground ui
+trueground stats          # local catches, Pass 3 retractions, speed, and caching
+trueground stats --share  # anonymized copyable receipt (zero telemetry)
 ```
 
 ## Opt Out, Dial Down, or Uninstall Anytime

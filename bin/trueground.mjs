@@ -33,6 +33,7 @@ import {
   upsertHypothesis
 } from "../src/ontology.mjs";
 import { runReview } from "../src/review.mjs";
+import { computeStats, formatStatsCard, formatStatsShare } from "../src/stats.mjs";
 import { lookupLandscapeEvidence, resolveLandscapeEndpoint } from "../src/landscape.mjs";
 import { detectProviders, resolveProviderEntrypoint } from "../src/runtime.mjs";
 import {
@@ -51,7 +52,7 @@ import { startUiServer } from "../ui/server.mjs";
 const BOOL_FLAGS = new Set([
   "json", "web", "no-web", "live", "skip-blind", "skip-verifier", "no-verifier",
   "require-clear", "no-toast", "non-interactive", "clean-legacy", "smoke",
-  "allow-agent-model-override", "no-agent-model-override", "refresh", "all", "panel", "help", "h", "version", "v", "V"
+  "allow-agent-model-override", "no-agent-model-override", "refresh", "all", "here", "share", "panel", "help", "h", "version", "v", "V"
 ]);
 const REPEAT_FLAGS = new Set([
   "constraint", "premise", "alternative", "match", "scope-match", "exclude", "query", "exempt", "host", "overseer", "overseers"
@@ -139,6 +140,7 @@ function printHelp() {
     "Oversight & Epistemic Memory:",
     "  review      Run blind Pass 1 -> read-only Pass 2 (single or multi-vendor --overseers) -> Pass 3 verifier",
     "  status      Show active intent, open alerts, failed checks, decisions, axioms, hypotheses, and token savings",
+    "  stats       Show local catches, Pass 3 retractions, latency, caching, and anonymized --share receipt",
     "  intent      Owner-only: establish, add_purpose, pivot, temp_exception, end_exception, revoke_purpose",
     "  ontology    View, add, or retire verified axioms and view obsolete premises",
     "  hypothesis  Pre-register or update a testable hypothesis with confirm/falsify criteria",
@@ -912,6 +914,19 @@ async function main() {
           : [])
       ].join("\n");
     }
+  } else if (command === "stats") {
+    const scopeProj = flags.project
+      ? String(flags.project)
+      : flags.here
+        ? projectId
+        : null;
+    const daysVal = flags.days !== undefined ? Number(flags.days) : null;
+    if (daysVal !== null && (!Number.isFinite(daysVal) || daysVal <= 0)) {
+      throw new TruegroundError("INVALID_INPUT", "--days must be a positive number.", 2);
+    }
+    const stats = computeStats(stateDir, { projectId: scopeProj, days: daysVal });
+    output = stats;
+    human = flags.share ? formatStatsShare(stats) : formatStatsCard(stats);
   } else {
     throw new TruegroundError("UNKNOWN_COMMAND", `Unknown command "${command}". Run "trueground help".`, 2);
   }
