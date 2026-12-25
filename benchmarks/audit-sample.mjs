@@ -269,9 +269,8 @@ ${contextText}
 }
 
 export function buildCodexArgs(cfg, outFile, safeCwd) {
-  const args = [];
-  if (cfg.web && !cfg.localProvider) args.push("--search");
-  args.push("-a", "never", "exec", "--ignore-user-config");
+  const webEnabled = Boolean(cfg.web && !cfg.localProvider);
+  const args = ["-a", "never", "exec", "--ignore-user-config"];
   if (cfg.localProvider) {
     args.push("--oss", "--local-provider", cfg.localProvider);
   }
@@ -280,6 +279,8 @@ export function buildCodexArgs(cfg, outFile, safeCwd) {
     cfg.model,
     "-c",
     `model_reasoning_effort="${cfg.effort}"`,
+    "-c",
+    webEnabled ? 'web_search="live"' : 'web_search="disabled"',
     "-s",
     "read-only",
     "--ephemeral",

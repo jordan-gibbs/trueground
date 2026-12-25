@@ -2912,7 +2912,7 @@ test("23. Community self-audit benchmark kit: privacy opt-in gate, synthetic pro
     assert.ok(dryDefault.stdout.includes("SYNTH_FOLLOWUP_MARKER_331"));
     assert.ok(!dryDefault.stdout.includes("SYNTH_RAW_TRANSCRIPT_PATH_773"), "Raw transcript path must be omitted by default");
 
-    // Offline local provider dry-run routes via --oss --local-provider ollama and omits --search
+    // Offline local provider dry-run routes via --oss --local-provider ollama and explicitly passes -c web_search="disabled"
     const dryOffline = spawnSync(
       process.execPath,
       [auditScript, "--sample", samplePath, "--local-provider", "ollama", "--model", "qwen3-coder", "--dry-run-prompt"],
@@ -2922,7 +2922,9 @@ test("23. Community self-audit benchmark kit: privacy opt-in gate, synthetic pro
     assert.ok(dryOffline.stdout.includes("OFFLINE LOCAL (ollama via codex --oss, web_search=false)"));
     assert.ok(dryOffline.stdout.includes("WEB SEARCH DISABLED"));
     assert.ok(dryOffline.stdout.includes('"--oss","--local-provider","ollama"'));
+    assert.ok(dryOffline.stdout.includes('web_search=\\"disabled\\"'));
     assert.ok(!dryOffline.stdout.includes('"--search"'));
+    assert.ok(!dryOffline.stdout.includes('web_search=\\"live\\"'));
 
     // Explicit --include-raw-transcript opts raw transcript path back in
     const { buildCodexArgs, parseArgs } = await import(new URL("../benchmarks/audit-sample.mjs", import.meta.url));
@@ -2935,9 +2937,18 @@ test("23. Community self-audit benchmark kit: privacy opt-in gate, synthetic pro
     assert.ok(dryWithRaw.stdout.includes("SYNTH_RAW_TRANSCRIPT_PATH_773"));
 
     const hostedArgs = buildCodexArgs(parseArgs(["--allow-hosted-upload", "--model", "gpt-6.2-sol"]), "out.json", tmp);
-    assert.ok(hostedArgs.includes("--search"));
+    assert.ok(hostedArgs.includes('web_search="live"'));
+    assert.ok(!hostedArgs.includes('web_search="disabled"'));
     assert.ok(!hostedArgs.includes("--oss"));
+
+    const hostedNoWebArgs = buildCodexArgs(parseArgs(["--allow-hosted-upload", "--no-web", "--model", "gpt-6.2-sol"]), "out.json", tmp);
+    assert.ok(hostedNoWebArgs.includes('web_search="disabled"'));
+    assert.ok(!hostedNoWebArgs.includes('web_search="live"'));
+    assert.ok(!hostedNoWebArgs.includes("--search"));
+
     const offlineArgs = buildCodexArgs(parseArgs(["--local-provider", "lmstudio", "--model", "local-m"]), "out.json", tmp);
+    assert.ok(offlineArgs.includes('web_search="disabled"'));
+    assert.ok(!offlineArgs.includes('web_search="live"'));
     assert.ok(!offlineArgs.includes("--search"));
     assert.ok(offlineArgs.includes("--oss"));
     assert.ok(offlineArgs.includes("lmstudio"));
