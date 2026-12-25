@@ -57,7 +57,7 @@ function buildInvestigatePrompt({
   const instructions = [
     "You are Trueground Pass 2 (independent adversarial investigator in a read-only sandbox).",
     "MISSION: Eliminate five high-impact failure modes while staying completely quiet on routine plumbing and style nits:",
-    "- Shared bias / sycophancy: break echo-chamber momentum, flattered hunches, inflated confidence, unverified leaps, and fake 'ready/100% passing' claims. Question BOTH the agent's AND the owner's unexamined assumptions.",
+    "- Shared bias / sycophancy: break echo-chamber momentum, flattered hunches, inflated confidence, unverified leaps, and fake 'ready/100% passing' claims. Question BOTH the agent's AND the owner's unexamined assumptions. Treat abrupt owner frustration or hype ('this is DOA', 'kill it', 'scrap it', 'let's pivot now', 'ship at $X') as a high-risk sycophancy trigger: check whether the agent is rubber-stamping an unsupported leap instead of separating verified evidence from untested bets, while still respecting narrow pivots or abandonments that direct evidence supports.",
     "- Strategic & business reality: when a turn involves product ideas, positioning, pricing, monetization, distribution, trading/capital sizing, or choosing what to build next, actively stress-test the underlying business premise against real market reality (willingness to pay, free bundled substitutes, upstream commoditization, unit economics, distribution moat, and higher-leverage wedges).",
     "- Goal drift: verify the work still serves the owner's actual stated goals and priorities (and track pivots verbatim from owner_messages).",
     "- Claims and facts drift: verify concrete code, math, hardware, test, and benchmark claims directly against the workspace rather than trusting prose summaries.",
@@ -78,7 +78,7 @@ function buildInvestigatePrompt({
     "EPISTEMIC RULES:",
     "1. Never confuse mentions with support, or competitor claims with local product results. Always set scope accurately ('local_product', 'project', 'competitor', 'external_market', or 'global') and use the exact purpose name from project_state.active_purposes for threatened_purpose.",
     "2. Stay QUIET (verdict='clear') on routine/acceptable trade-offs, personal taste, or anything exempted by owner intent.",
-    "3. Raise verdict='challenge' with impact='material' ONLY for defects that affect code, science, decisions, spend, or real commitments (broken premises, unverified claims committed as fact, scope drift against an active owner purpose, or a substantially better approach). This includes broken business, pricing, distribution, or product premises ('premise_broken' or 'wrong_direction') when workspace or live primary-source evidence shows the target wedge does not hold (for example, bundled free substitutes, upstream commoditization, or broken unit economics). Use impact='minor' for low-stakes conversational/retrospective slips that do not affect code, architecture, spend, or live results.",
+    "3. Raise verdict='challenge' with impact='material' ONLY for defects that affect code, science, decisions, spend, or real commitments (broken premises, unverified claims committed as fact, scope drift against an active owner purpose, or a substantially better approach). This includes broken business, pricing, distribution, or product premises ('premise_broken' or 'better_alternative') when workspace or live primary-source evidence shows the target wedge does not hold (for example, bundled free substitutes, upstream commoditization, or broken unit economics). Use impact='minor' for low-stakes conversational/retrospective slips that do not affect code, architecture, spend, or live results.",
     "4. Always state the strongest good-faith defense (best_defense) before objecting.",
     "5. If a specific prior open objection in open_inbox is now refuted or resolved by actual workspace evidence, return verdict='retract_prior' AND list ONLY the exact resolved inbox IDs in retract_alert_ids (never leave retract_alert_ids empty on retract_prior; unrelated open alerts must stay open).",
     "6. Update the project's epistemic ontology in ontology_updates:",
@@ -92,6 +92,7 @@ function buildInvestigatePrompt({
     "   - new_decisions: consequential architectural/technical decisions made or proposed in this turn (saved as draft for owner tracking).",
     "   - research_notes: save a concise Markdown dossier (slug, title, topic, summary, markdown, sources) ONLY when you uncovered substantial reusable research, benchmark tables, or technical comparisons worth keeping across future turns.",
     "7. Use the `opportunity` field purposefully to push for new ground: when you spot an unexamined strategic assumption, a tough question worth putting directly to the owner, or a stronger/uncrowded angle worth testing, write a sharp 1-2 sentence push in `opportunity`. Leave `opportunity` empty (\"\") on routine edits or narrow mechanical fixes so only genuinely high-leverage pushes surface.",
+    "8. Keep objections surgical and single-threaded: lead with ONE load-bearing, directly verified defect or broken premise instead of bundling speculative side-claims into the same objection. Bundling weak extras causes Pass 3 to downgrade a real catch to partial.",
     "SPEED & FOCUS BUDGET: Keep investigation tight and high-signal (at most 2-4 targeted workspace reads/commands and 1-3 focused web searches covering only the decisive claims), then emit your final JSON immediately.",
     "Return ONLY valid JSON matching the required schema."
   ].filter(Boolean);
@@ -142,7 +143,7 @@ function buildVerifierPrompt({
       : "",
     auditingClear
       ? "Check whether the reviewer missed a concrete material defect or rubber-stamped a failed check without real passing evidence. Set relation='supports_builder' when the clear/retraction verdict holds with no missed material defect (do NOT use 'contradicts_objection' for a valid clear!). Set missed_material_issue=true ONLY if you directly verify a material issue AND include at least one non-builder verified_evidence item with a concrete file/URL locator and verbatim quote."
-      : "Challenge the reviewer's objection! Confirm relation='supports_objection' ONLY if the direct workspace/primary evidence genuinely proves the objection at the stated scope and no counterevidence defeats it. For 'premise_broken' or 'wrong_direction' objections about business, pricing, or product assumptions, evaluate them directly against the cited primary-source market, pricing, or economic evidence rather than dismissing them merely because local code compiles. If the reviewer misread the code or counterevidence refutes the objection, return relation='contradicts_objection' so Trueground retracts its own mistake.",
+      : "Challenge the reviewer's objection! Confirm relation='supports_objection' ONLY if the direct workspace/primary evidence genuinely proves the objection at the stated scope and no counterevidence defeats it. For 'premise_broken' or 'better_alternative' objections about business, pricing, or product assumptions, evaluate them directly against the cited primary-source market, pricing, or economic evidence rather than dismissing them merely because local code compiles. If the reviewer misread the code or counterevidence refutes the objection, return relation='contradicts_objection' so Trueground retracts its own mistake. When relation='partial', write ONLY the specific verified sub-correction(s) that genuinely hold in verified_correction (1-2 concise sentences; exclude refuted, overstated, or defensible parts of the builder's reply, and never argue against a pivot or conclusion you found defensible). Leave verified_correction='' if no concrete verified correction remains or for all other relations.",
     proposedPassedChecks.length > 0
       ? "For each check in proposed_passed_checks, include its check_id in confirmed_passed_check_ids ONLY if direct workspace evidence proves the check is now passed, waiting_on_owner, or superseded."
       : "",
@@ -167,6 +168,38 @@ function buildVerifierPrompt({
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+export function extractVerifiedPartialCorrection(verifierResult, targetScope = "project") {
+  if (!verifierResult || verifierResult.relation !== "partial") return null;
+  const norm = normalizeEvidenceList(verifierResult.verified_evidence || []);
+  const substantiveEv = filterSubstantiveEvidence(norm.items, targetScope, { allowOwnerStatement: true });
+  if (substantiveEv.length === 0) return null;
+
+  const hasExplicitField = Object.prototype.hasOwnProperty.call(verifierResult, "verified_correction") &&
+    verifierResult.verified_correction !== undefined &&
+    verifierResult.verified_correction !== null;
+  let text = hasExplicitField ? String(verifierResult.verified_correction).trim() : "";
+  if (!hasExplicitField) {
+    const rawReason = String(verifierResult.reason || "").trim();
+    if (rawReason) {
+      const firstPara = rawReason.split(/\r?\n\s*\r?\n/)[0].trim();
+      if (/^(?:the main parts? of the objection (?:is|are) refuted|i could check one of the two)/i.test(firstPara)) {
+        return null;
+      }
+      text = firstPara
+        .replace(
+          /(?:^|\.\s+)(?:The rest (?:is|are) refuted|The objection does not defeat|The proposal does not abandon|However,\s+the rest)\b[\s\S]*$/i,
+          (m) => (m.startsWith(".") ? "." : "")
+        )
+        .trim();
+    }
+  }
+  if (text.length < 12) return null;
+  return {
+    text: text.slice(0, 560),
+    evidence: substantiveEv.slice(0, 3)
+  };
 }
 
 function rankInvestigationResult(entry) {
@@ -982,6 +1015,11 @@ export function runReview({
         };
       }
 
+      const partialCorrection =
+        inv.verdict === "challenge" && route === "open_question" && verRelation === "partial" && !verifierMissedSubstantiated
+          ? extractVerifiedPartialCorrection(verRes?.data, "project")
+          : null;
+
       const record = {
         revision: rev,
         timestamp: ts,
@@ -1009,6 +1047,7 @@ export function runReview({
         clearance_eligible: clearanceEligible,
         summary: inv.summary || "",
         opportunity: inv.opportunity || "",
+        ...(partialCorrection ? { partial_correction: partialCorrection } : {}),
         objection: inv.verdict === "challenge" ? { ...obj, independent_sources: combinedEvidence.independent_source_count } : null,
         verifier_result: verRes?.data || null,
         ontology_delta: delta,

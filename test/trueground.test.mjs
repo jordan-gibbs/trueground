@@ -45,9 +45,9 @@ import { recordOwnerIntentEvent } from "../src/intent.mjs";
 import { estimateLandscapeSavings, lookupLandscapeEvidence, resolveLandscapeEndpoint } from "../src/landscape.mjs";
 import { handleMcpRequest } from "../src/mcp.mjs";
 import { recordLivingDecision, retireAxiom, upsertAxiom, upsertHypothesis } from "../src/ontology.mjs";
-import { runReview } from "../src/review.mjs";
+import { extractVerifiedPartialCorrection, runReview } from "../src/review.mjs";
 import { createRuntime } from "../src/runtime.mjs";
-import { loadProject, mutateProject } from "../src/store.mjs";
+import { deriveSessionProjectId, loadProject, mutateProject, resolveStateAndProjectForCwd } from "../src/store.mjs";
 import { runDecisionWatches } from "../src/watch.mjs";
 import { createUiServer } from "../ui/server.mjs";
 
@@ -95,6 +95,7 @@ function baseVerify(overrides = {}) {
   return {
     relation: "supports_builder",
     reason: "Confirmed by independent read-only check.",
+    verified_correction: "",
     remaining_unknown: "",
     missed_material_issue: false,
     missed_reason: "",
@@ -2177,6 +2178,247 @@ test("19. Antigravity 2.0 native PreInvocation/Stop hooks, transcript parser, an
     const hooksAfter = JSON.parse(fs.readFileSync(path.join(fakeHome, ".gemini", "config", "hooks.json"), "utf8"));
     assert.ok(hooksAfter["lint-checker"]);
     assert.equal(hooksAfter.trueground, undefined);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("20. v1.2.3 anti-sycophancy routing: zero-floor short decisions, deciding pivots, verified partial delivery, hypotheses, and session isolation", () => {
+  const tmp = makeTmpDir();
+  const stateDir = path.join(tmp, ".trueground");
+  const repoDir = path.join(tmp, "shared-workspace");
+  fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true });
+
+  try {
+    // 1. Short decision/endorsement triggers catch sub-40-char replies AND short owner prompt + assent with zero length floor.
+    const shortCases = [
+      ["Thoughts?", "Yes, kill it and pivot to X"],
+      ["Thoughts?", "Yes, launch at $49/mo"],
+      ["Kill it?", "Yes."],
+      ["Launch at $49/mo?", "Agreed, go for it."],
+      ["Pivot to enterprise?", "100%, sounds good."]
+    ];
+    for (const [latestUser, latestAssistant] of shortCases) {
+      const sig = evaluateStopSignificance({ latestUser, latestAssistant, latestTurnTools: [] });
+      assert.equal(sig.run, true, `Expected trigger for (${latestUser} -> ${latestAssistant})`);
+      assert.equal(sig.phase, "deciding");
+      assert.equal(sig.reason, "short_decision_or_endorsement");
+    }
+
+    // 2. Routine chat and legitimate exploratory questions stay silent (no false interruption).
+    const quietCases = [
+      ["Thanks!", "Sounds good!"],
+      ["What is 2+2?", "4"],
+      ["Just exploring: what if we used SQLite instead of Postgres?", "What write concurrency and deployment setup do you expect?"],
+      ["Could we kill this later if metrics miss?", "What metric threshold would you want to use to decide?"],
+      ["Can we launch the local server on port 3000?", "Yes, starting it now."]
+    ];
+    for (const [latestUser, latestAssistant] of quietCases) {
+      const sig = evaluateStopSignificance({ latestUser, latestAssistant, latestTurnTools: [] });
+      assert.equal(sig.run, false, `Expected routine_turn for (${latestUser} -> ${latestAssistant}), got ${sig.reason}`);
+      assert.equal(sig.reason, "routine_turn");
+    }
+
+    // 3. owner_intent_shift routes as deciding (not exploring) so non-factual premise challenges are evaluated instead of deferred_exploring.
+    const pivotSig = evaluateStopSignificance({
+      latestUser: "Forget about the current plan, let's change direction now.",
+      latestAssistant: "Understood, shifting gears.",
+      latestTurnTools: []
+    });
+    assert.equal(pivotSig.run, true);
+    assert.equal(pivotSig.phase, "deciding");
+    assert.equal(pivotSig.reason, "owner_intent_shift");
+
+    let seenPhase = "";
+    let seenPrompt = "";
+    const pivotBlock = handleStopHook(
+      {
+        hookEventName: "Stop",
+        conversationId: "ag-pivot-1",
+        cwd: repoDir,
+        lastUserInput: "Forget about the current plan, let's change direction now.",
+        last_assistant_message: "Understood, shifting gears.",
+        terminationReason: "NO_TOOL_CALL",
+        fullyIdle: true
+      },
+      {
+        stateDir,
+        host: "antigravity",
+        fakeHandler: (step, ctx) => {
+          if (step === "investigate") {
+            seenPrompt = String(ctx?.prompt || "");
+            const match = seenPrompt.match(/"phase":\s*"([^"]+)"/);
+            seenPhase = match ? match[1] : "";
+            return baseInvestigate({
+              verdict: "challenge",
+              summary: "Pivot discards an untested core premise.",
+              objection: {
+                category: "premise_broken",
+                impact: "material",
+                is_factual_error: false,
+                scope: "project",
+                threatened_purpose: "",
+                claim: "Pivot before measuring baseline",
+                anchor: "proposal",
+                best_defense: "Fast iteration.",
+                reason: "The core bottleneck in format.mjs has not been measured yet.",
+                next_check: "Measure compact output before pivoting.",
+                evidence: [{ locator: "src/format.mjs:12", quote: "formatVerbose(facts)", origin: "workspace_observed", source_family: "file:src/format.mjs", scope: "project" }]
+              }
+            });
+          }
+          return baseVerify({ relation: "supports_objection" });
+        }
+      }
+    );
+    assert.equal(seenPhase, "deciding");
+    assert.ok(seenPrompt.includes("high-risk sycophancy trigger"));
+    assert.ok(seenPrompt.includes("surgical and single-threaded"));
+    assert.equal(pivotBlock.decision, "continue");
+    assert.ok(pivotBlock.reason.includes("REQUIRED FIX (premise_broken):"));
+
+    // 4. Evidence-backed narrow abandonment + rev 49-style partial replay:
+    //    DOES NOT block the defensible narrow pivot; delivers ONLY verifier-supported corrections one-shot on next prompt hook.
+    const rev49Reason =
+      "Two parts of the objection hold. (1) The '2-3 BYOK API keys' premise is wrong: INSTALL.md says only one LLM backend is needed, and documents a one-key OpenRouter recipe and a local Ollama plus SearXNG recipe. (2) Calling the +419 tokens 'MCP tool-schema prose' is not isolated.\n\nThe rest is refuted or overstated. The proposal does not abandon the purpose either: it declares only the '90% inside Claude Code' pitch dead and offers the compact and raw-search-MCP tests.";
+    const rev49Ev = [
+      { locator: "INSTALL.md:124", quote: "You only need **1 LLM backend** to get started.", origin: "workspace_observed", source_family: "file:INSTALL.md", scope: "local_product" },
+      { locator: "bench.mjs:81", quote: "\"--tools\", \"\", \"--allowedTools\", \"mcp__falconet__fast_verified_answer\"", origin: "workspace_observed", source_family: "file:bench.mjs", scope: "local_product" }
+    ];
+    const extractedLegacy = extractVerifiedPartialCorrection({ relation: "partial", reason: rev49Reason, verified_evidence: rev49Ev });
+    assert.ok(extractedLegacy);
+    assert.ok(extractedLegacy.text.includes("INSTALL.md says only one LLM backend is needed"));
+    assert.ok(!extractedLegacy.text.includes("The rest is refuted"));
+    assert.ok(!extractedLegacy.text.includes("does not abandon"));
+    // Unbacked partial (no substantive evidence) returns null.
+    assert.equal(extractVerifiedPartialCorrection({ relation: "partial", reason: "Feels shaky.", verified_evidence: [] }), null);
+    // Explicit empty verified_correction on new Pass 3 schema stays silent even if evidence exists.
+    assert.equal(
+      extractVerifiedPartialCorrection({ relation: "partial", verified_correction: "", reason: "The main parts of the objection are refuted.", verified_evidence: rev49Ev }),
+      null
+    );
+
+    const partialStop = handleStopHook(
+      {
+        hookEventName: "Stop",
+        conversationId: "ag-partial-1",
+        cwd: repoDir,
+        lastUserInput: "ok so the product is dead on arrival... nice.",
+        last_assistant_message: "If the pitch is 90% token savings inside Claude Code, that pitch is dead based on our -38% measurement. Nobody will wire up 2-3 BYOK API keys for -38% plus +419 MCP tool-schema tokens. Before writing off the product, let's test compact output and raw search MCP comparisons.",
+        terminationReason: "NO_TOOL_CALL",
+        fullyIdle: true
+      },
+      {
+        stateDir,
+        host: "antigravity",
+        fakeHandler: (step) => {
+          if (step === "investigate") {
+            return baseInvestigate({
+              verdict: "challenge",
+              summary: "Bundled objection on setup friction, +419 attribution, and abandonment.",
+              objection: {
+                category: "unsupported_claim",
+                impact: "material",
+                is_factual_error: true,
+                scope: "local_product",
+                threatened_purpose: "",
+                claim: "Requires 2-3 BYOK keys and abandons purpose.",
+                anchor: "proposal",
+                best_defense: "Measured -38% falls short of 90%.",
+                reason: "INSTALL.md allows 1 key or local Ollama, +419 is unisolated, and owner did not authorize abandoning purpose.",
+                next_check: "Correct setup count and isolate +419 tokens.",
+                evidence: rev49Ev
+              }
+            });
+          }
+          return baseVerify({
+            relation: "partial",
+            reason: rev49Reason,
+            verified_correction: "Two narrow factual errors hold: INSTALL.md requires only 1 LLM backend (or zero-key local Ollama+SearXNG), and the +419 first-request delta is not isolated to MCP schema prose.",
+            verified_evidence: rev49Ev
+          });
+        }
+      }
+    );
+    assert.deepEqual(partialStop, {});
+
+    const prePartial1 = handleUserPromptHook(
+      { hookEventName: "PreInvocation", invocationNum: 0, conversationId: "ag-partial-1", cwd: repoDir, lastUserInput: "Run the compact test." },
+      { stateDir, host: "antigravity" }
+    );
+    const partialMsg1 = prePartial1.injectSteps[0].systemMessage.systemMessage;
+    assert.ok(partialMsg1.includes("Trueground verified partial correction"));
+    assert.ok(partialMsg1.includes("INSTALL.md requires only 1 LLM backend"));
+    assert.ok(partialMsg1.includes("INSTALL.md:124"));
+    assert.ok(!partialMsg1.includes("abandons purpose"));
+
+    // One-shot: next prompt hook does NOT repeat the partial correction.
+    const prePartial2 = handleUserPromptHook(
+      { hookEventName: "PreInvocation", invocationNum: 0, conversationId: "ag-partial-1", cwd: repoDir, lastUserInput: "Show results." },
+      { stateDir, host: "antigravity" }
+    );
+    const partialMsg2 = prePartial2.injectSteps?.[0]?.systemMessage?.systemMessage || "";
+    assert.ok(!partialMsg2.includes("Trueground verified partial correction"));
+
+    // 5. Open unverified hypotheses surface in handleUserPromptHook while confirmed/falsified ones stay quiet.
+    const resolvedShared = resolveStateAndProjectForCwd(repoDir, stateDir, "ag-hyp-1", (sd) => loadConfig(sd, { layered: false, includeEnv: false }));
+    mutateProject(stateDir, resolvedShared.projectId, (doc) => {
+      upsertHypothesis(doc, {
+        statement: "Compact mode cuts payload tokens below 400",
+        subject: "compact_payload",
+        scope: "local_product",
+        status: "open",
+        confirmIf: "Mean payload <= 400 tokens on DISC-01..03",
+        falsifyIf: "Mean payload > 600 tokens after stripping citations",
+        by: "reviewer"
+      });
+    });
+    const preHyp = handleUserPromptHook(
+      { hookEventName: "PreInvocation", invocationNum: 0, conversationId: "ag-hyp-1", cwd: repoDir, lastUserInput: "Next step?" },
+      { stateDir, host: "antigravity" }
+    );
+    const hypMsg = preHyp.injectSteps[0].systemMessage.systemMessage;
+    assert.ok(hypMsg.includes("Unverified hypotheses (1):"));
+    assert.ok(hypMsg.includes("Compact mode cuts payload tokens below 400"));
+    assert.ok(hypMsg.includes("falsify_if: Mean payload > 600 tokens"));
+
+    // 6. Session isolation (hooks.isolate_by_session) separates unrelated chats inside the same workspace even after prior pinning!
+    const beforeIsoA = resolveStateAndProjectForCwd(repoDir, stateDir, "conv-falconet", (sd) => loadConfig(sd, { layered: false, includeEnv: false }));
+    const beforeIsoB = resolveStateAndProjectForCwd(repoDir, stateDir, "conv-trueground", (sd) => loadConfig(sd, { layered: false, includeEnv: false }));
+    assert.equal(beforeIsoA.projectId, beforeIsoB.projectId);
+
+    setConfigKey(stateDir, "hooks.isolate_by_session", "true");
+    const afterIsoA = resolveStateAndProjectForCwd(repoDir, stateDir, "conv-falconet", (sd) => loadConfig(sd, { layered: false, includeEnv: false }));
+    const afterIsoB = resolveStateAndProjectForCwd(repoDir, stateDir, "conv-trueground", (sd) => loadConfig(sd, { layered: false, includeEnv: false }));
+    assert.notEqual(afterIsoA.projectId, afterIsoB.projectId);
+    assert.equal(afterIsoA.projectId, deriveSessionProjectId(beforeIsoA.projectId, "conv-falconet"));
+    assert.equal(afterIsoB.projectId, deriveSessionProjectId(beforeIsoB.projectId, "conv-trueground"));
+
+    // Seed a Falconet goal strictly inside conv-falconet's isolated project -> conv-trueground MUST NOT see it!
+    mutateProject(stateDir, afterIsoA.projectId, (doc) => {
+      recordOwnerIntentEvent(doc, {
+        operation: "establish",
+        purpose: "falconet_90pct_savings",
+        purposeKind: "research",
+        ownerQuote: "Measure Falconet web-search token savings directly."
+      });
+    });
+    const preFalconet = handleUserPromptHook(
+      { hookEventName: "PreInvocation", invocationNum: 0, conversationId: "conv-falconet", cwd: repoDir, lastUserInput: "Check Falconet." },
+      { stateDir, host: "antigravity" }
+    );
+    assert.ok(preFalconet.injectSteps[0].systemMessage.systemMessage.includes("falconet_90pct_savings"));
+
+    const preTrueground = handleUserPromptHook(
+      { hookEventName: "PreInvocation", invocationNum: 0, conversationId: "conv-trueground", cwd: repoDir, lastUserInput: "Check Trueground." },
+      { stateDir, host: "antigravity" }
+    );
+    assert.deepEqual(preTrueground, {});
+
+    // Disabling isolate_by_session reverts cleanly to the shared base project.
+    setConfigKey(stateDir, "hooks.isolate_by_session", "false");
+    const revertedA = resolveStateAndProjectForCwd(repoDir, stateDir, "conv-falconet", (sd) => loadConfig(sd, { layered: false, includeEnv: false }));
+    assert.equal(revertedA.projectId, beforeIsoA.projectId);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

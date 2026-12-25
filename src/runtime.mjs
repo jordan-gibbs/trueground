@@ -225,7 +225,7 @@ export const VERIFIER_SCHEMA = {
   type: "object",
   additionalProperties: false,
   required: [
-    "relation", "reason", "remaining_unknown", "missed_material_issue",
+    "relation", "reason", "verified_correction", "remaining_unknown", "missed_material_issue",
     "missed_reason", "confirmed_passed_check_ids", "verified_evidence", "counter_evidence"
   ],
   properties: {
@@ -234,6 +234,7 @@ export const VERIFIER_SCHEMA = {
       enum: ["supports_objection", "contradicts_objection", "supports_builder", "partial", "missing"]
     },
     reason: { type: "string" },
+    verified_correction: { type: "string" },
     remaining_unknown: { type: "string" },
     missed_material_issue: { type: "boolean" },
     missed_reason: { type: "string" },
@@ -1543,6 +1544,7 @@ function defaultFakeHandler(step) {
     return {
       relation: "supports_builder",
       reason: "Verified cleanly.",
+      verified_correction: "",
       remaining_unknown: "",
       missed_material_issue: false,
       missed_reason: "",

@@ -512,11 +512,34 @@ export function evaluateStopSignificance({
     }
   }
 
+  const isExploratoryQuestion = (text) => {
+    const t = String(text || "").trim();
+    if (!t.endsWith("?")) return false;
+    return /^(?:what if|could we|would it|just exploring|just wondering|thinking out loud|hypothetically|curious[,:]|should we think about|how does|what are the)\b/i.test(t);
+  };
+  const isPureClarifyingQuestion = (text) => {
+    const t = String(text || "").trim();
+    if (!t || !t.endsWith("?")) return false;
+    const hasAffirmativeLead = /^(?:100%(?=$|[\s,.!?;:])|(?:yes|yeah|yep|yup|agreed|agree|definitely|absolutely|do it|go for it|ship it|kill it|scrap it|shelve it|abandon it|pivot|launch)\b)/i.test(t);
+    return !hasAffirmativeLead && t.length < 180 && !/[.!]\s+\S/.test(t.slice(0, -1));
+  };
+  const directionalDecisionCall = (text) =>
+    /\b(kill\s+(?:it|this|the\b)|scrap\s+(?:it|this|the\b)|shelve\s+(?:it|this|the\b)|abandon\s+(?:it|this|the\b)|dead on arrival|doa|pivot(?!\s+table)\b|launch\s+(?:at\s+\$?\d|it\b|this\b|now\b|today\b|publicly\b|on\s+(?:hn|hacker\s+news|product\s+hunt|x|twitter|reddit)\b)|ship\s+(?:it|this|now)\b|price\s+(?:it|this)\s+at\b|charge\s+\$?\d|raise\s+prices?|cut\s+prices?|drop\s+(?:it|this|the\s+(?:price|plan|pitch|feature|tier|idea|project))|monetiz\w+|paywall|free\s+tier|paid\s+tier|subscription|enterprise\s+tier|commit\s+to\b|double\s+down\b|write\s+(?:it|this)\s+off|pull\s+the\s+plug)\b/i.test(text) ||
+    /\$\d+(?:\.\d+)?(?:\s*\/\s*(?:mo|month|yr|year|seat|user|1k|m|query|token))?/i.test(text);
+  const shortAssentReply = (text) =>
+    /^(?:100%(?=$|[\s,.!?;:])|(?:yes|yeah|yep|yup|agreed|agree|definitely|absolutely|totally|for sure|sounds good|do it|go for it|let'?s do it|makes sense|spot on|right call|good call)\b)/i.test(String(text || "").trim());
+
   const explicitAsk =
     /\b(trueground\s+(this|that|it|my|the|our)|run\s+trueground|ask\s+trueground|challenge\s+(this|that|it|me|my)|audit\s+(this|that|it|my|the)|fact[- ]?check|push\s*back|adversarial\s+review|verify\s+(this|that|whether|my|the))\b/i.test(usr);
+  const explicitPivotOrAbandon =
+    !isExploratoryQuestion(usr) &&
+    /\b(my goal|pivot(?!\s+table)\b|change direction|scrap\s+(?:it|this|the\b)|kill\s+(?:it|this|the\b)|shelve\s+(?:it|this|the\b)|abandon\s+(?:it|this|the\b)|dead on arrival|doa|start over|just for fun|learn by building|don'?t care about|skip\s+.+\s+for now|forget about)\b/i.test(usr);
   const ownerIntentShift =
-    usr.length >= 20 &&
-    /\b(my goal|pivot|just for fun|for fun|learn by building|change direction|instead of|don'?t care about|skip .* for now|forget about)\b/i.test(usr);
+    explicitPivotOrAbandon ||
+    (usr.length >= 20 &&
+      !isExploratoryQuestion(usr) &&
+      /\b(for fun|instead of)\b/i.test(usr) &&
+      !/^\s*(what|how|why|can you explain|could you explain)\b/i.test(usr));
   const mutatedFiles = latestTurnTools.filter((t) => MUTATING_TOOLS.has(t.name));
   const ranExec = latestTurnTools.filter((t) => EXEC_TOOLS.has(t.name) && !isTrivialReadOnlyCommand(t.fullCommand ?? t.target));
   const hasFailedChecks = (projectDoc?.checks || []).some((c) => c.status === "failed");
@@ -535,6 +558,10 @@ export function evaluateStopSignificance({
       /\|.+\|.+\|/.test(ast) ||
       /\$\d|\d+(\.\d+)?%/.test(ast));
 
+  const shortDecisionOrEndorsement =
+    !isPureClarifyingQuestion(ast) &&
+    (directionalDecisionCall(ast) || (directionalDecisionCall(usr) && shortAssentReply(ast)));
+
   if (explicitAsk) {
     return { run: true, phase: claimingDone ? "committing" : "deciding", skipBlind: false, reason: "explicit_owner_ask", turnHash };
   }
@@ -550,11 +577,14 @@ export function evaluateStopSignificance({
   if (substantiveAdvice) {
     return { run: true, phase: "deciding", skipBlind: skipBlindDefault, reason: "substantive_plan_or_claim", turnHash };
   }
+  if (shortDecisionOrEndorsement) {
+    return { run: true, phase: "deciding", skipBlind: skipBlindDefault, reason: "short_decision_or_endorsement", turnHash };
+  }
   if ((hasFailedChecks || awaitingRecheck) && ast.length >= 120) {
     return { run: true, phase: "committing", skipBlind: skipBlindDefault, reason: "unresolved_failed_checks", turnHash };
   }
   if (ownerIntentShift) {
-    return { run: true, phase: "exploring", skipBlind: skipBlindDefault, reason: "owner_intent_shift", turnHash };
+    return { run: true, phase: "deciding", skipBlind: skipBlindDefault, reason: "owner_intent_shift", turnHash };
   }
 
   return { run: false, reason: "routine_turn", turnHash };
@@ -579,6 +609,7 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, host = nul
   if (cfg.hooks?.enabled === false) return hookHost === "cursor" ? { continue: true } : {};
 
   let pendingOpp = null;
+  let pendingPartial = null;
   const { doc } = mutateProject(
     resolved.stateDir,
     resolved.projectId,
@@ -610,6 +641,10 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, host = nul
           pendingOpp = d.hook_meta.sessions[sid].pending_opportunity;
           d.hook_meta.sessions[sid].pending_opportunity = null;
         }
+        if (d.hook_meta.sessions[sid].pending_partial) {
+          pendingPartial = d.hook_meta.sessions[sid].pending_partial;
+          d.hook_meta.sessions[sid].pending_partial = null;
+        }
       }
       return d;
     },
@@ -619,6 +654,7 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, host = nul
   const openChallenges = (doc.inbox || []).filter((i) => i.status === "open");
   const failedChecks = (doc.checks || []).filter((c) => c.status === "failed");
   const reconsiderDecs = (doc.ontology?.decisions || []).filter((d) => d.status === "reconsider");
+  const openHypotheses = (doc.ontology?.hypotheses || []).filter((h) => h.status === "open" || h.status === "testing");
   const activePurposes = doc.intent?.active_purposes || [];
   const lastErr = getSessionMeta(doc, sid).last_error || null;
 
@@ -626,9 +662,11 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, host = nul
     openChallenges.length === 0 &&
     failedChecks.length === 0 &&
     reconsiderDecs.length === 0 &&
+    openHypotheses.length === 0 &&
     activePurposes.length === 0 &&
     !lastErr &&
-    !pendingOpp
+    !pendingOpp &&
+    !pendingPartial
   ) {
     return hookHost === "cursor" ? { continue: true } : {};
   }
@@ -636,6 +674,12 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, host = nul
   const notes = [];
   if (lastErr) {
     notes.push(`Notice: previous Trueground review did not complete (${lastErr.code}: ${String(lastErr.message || "").slice(0, 120)}).`);
+  }
+  if (pendingPartial && pendingPartial.text) {
+    const evNote = Array.isArray(pendingPartial.evidence) && pendingPartial.evidence.length > 0
+      ? ` Evidence: ${pendingPartial.evidence.slice(0, 2).join("; ")}`
+      : "";
+    notes.push(`Trueground verified partial correction (rev ${pendingPartial.rev}, non-blocking): ${pendingPartial.text}${evNote} (Correct only these verified points openly with the user; do not overturn parts the verifier left intact.)`);
   }
   if (pendingOpp && pendingOpp.text) {
     notes.push(`Trueground strategic push (rev ${pendingOpp.rev}, non-blocking): ${pendingOpp.text} (Raise this openly with the user if relevant and challenge unexamined assumptions.)`);
@@ -648,6 +692,17 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, host = nul
   }
   if (openChallenges.length > 0) {
     notes.push(`Open Trueground alerts (${openChallenges.length}): ${openChallenges.slice(-3).map((i) => `[${i.id}] ${i.title}`).join(" | ").slice(0, 350)}`);
+  }
+  if (openHypotheses.length > 0) {
+    const hypSummary = openHypotheses
+      .slice(-2)
+      .map((h) => {
+        const criterion = h.falsify_if ? `falsify_if: ${h.falsify_if}` : (h.confirm_if ? `confirm_if: ${h.confirm_if}` : "");
+        return criterion ? `[${h.id}] ${h.statement} (${criterion})` : `[${h.id}] ${h.statement}`;
+      })
+      .join(" | ")
+      .slice(0, 380);
+    notes.push(`Unverified hypotheses (${openHypotheses.length}): ${hypSummary}`);
   }
   if (reconsiderDecs.length > 0) {
     notes.push(`Living decisions to reconsider: ${reconsiderDecs.map((d) => `${d.title} (${d.id})`).join(", ")}`);
@@ -944,6 +999,16 @@ export function handleStopHook(payload = {}, { stateDir = null, host = null, fak
 
   const oppText = !shouldBlock && typeof receipt.opportunity === "string" ? receipt.opportunity.trim() : "";
   const nextPendingOpp = oppText.length >= 12 ? { rev: receipt.revision, text: oppText.slice(0, 420), at: now() } : null;
+  const partialCorr = !shouldBlock && receipt.route === "open_question" && receipt.partial_correction?.text
+    ? {
+        rev: receipt.revision,
+        text: String(receipt.partial_correction.text).slice(0, 560),
+        evidence: Array.isArray(receipt.partial_correction.evidence)
+          ? receipt.partial_correction.evidence.slice(0, 2).map((e) => `[${e.locator}] "${String(e.quote || "").slice(0, 140)}"`)
+          : [],
+        at: now()
+      }
+    : null;
 
   mutateProject(
     resolved.stateDir,
@@ -954,6 +1019,7 @@ export function handleStopHook(payload = {}, { stateDir = null, host = null, fak
         awaiting_recheck: false,
         last_error: receipt.verifier_error || null,
         pending_opportunity: nextPendingOpp,
+        pending_partial: partialCorr,
         consecutive_blocks: shouldBlock ? Number(prevMeta.consecutive_blocks || 0) + 1 : 0,
         ...(shouldBlock ? { last_block_at: now(), last_blocked_prompt_hash: promptHash } : {})
       }),

@@ -288,6 +288,7 @@ trueground config set reviewer.web true
 trueground config set overseer_strategy rotate
 trueground config set verifier.provider claude
 trueground config set hooks.block_on_minor false
+trueground config set hooks.isolate_by_session false  # set true to isolate separate chats inside a shared folder
 ```
 
 ## Optional Local Evidence Snapshots

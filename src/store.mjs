@@ -204,6 +204,15 @@ export function deriveProjectIdFromCwd(cwd) {
   return /^[a-zA-Z0-9]/.test(raw) ? raw : `p-${raw}`;
 }
 
+export function deriveSessionProjectId(baseProjectId, sessionId) {
+  const base = String(baseProjectId || "workspace").trim();
+  const sid = String(sessionId || "").trim();
+  if (!sid || sid === "default") return base;
+  const suffix = `s${shortHash(sid).slice(0, 6)}`;
+  const trimmed = base.slice(0, Math.max(1, 96 - suffix.length - 1)).replace(/-+$/, "") || "p";
+  return `${trimmed}-${suffix}`;
+}
+
 // Walk up from cwd to find a local .trueground dir OR the outermost .git repo root inside homedir
 // so cd'ing into a nested subdirectory or cloned repo inside data/ml never splinters the parent project.
 export function findWorkspaceRoot(cwd) {
@@ -246,28 +255,7 @@ export function readRawJsonFile(filePath) {
 export function resolveStateAndProjectForCwd(cwd, explicitStateDir = null, sessionId = null, configLoader = null) {
   const resolvedCwd = path.resolve(cwd || process.cwd());
   const lookupState = explicitStateDir ? path.resolve(explicitStateDir) : defaultGlobalStateDir();
-
-  // Keep session_id pinned ONLY while cwd stays inside pinned.workspace.
-  if (sessionId) {
-    const sessPath = resolveContained(lookupState, "sessions.json");
-    if (fs.existsSync(sessPath)) {
-      try {
-        const map = readRawJsonFile(sessPath);
-        const pinned = map && typeof map === "object" ? map[String(sessionId)] : null;
-        if (pinned && pinned.stateDir && pinned.projectId && pinned.workspace) {
-          const rel = path.relative(path.resolve(pinned.workspace), resolvedCwd);
-          const insidePinned = !rel.startsWith("..") && !path.isAbsolute(rel);
-          if (insidePinned && (!explicitStateDir || path.resolve(pinned.stateDir) === lookupState)) {
-            return pinned;
-          }
-        }
-      } catch {
-        // Ignore unreadable sessions cache and re-derive cleanly.
-      }
-    }
-  }
-
-  const { root, localStateDir } = findWorkspaceRoot(resolvedCwd);
+  const sidStr = sessionId ? String(sessionId).trim() : null;
   const readCfg = (sd) => {
     if (typeof configLoader === "function") return configLoader(sd);
     try {
@@ -277,25 +265,63 @@ export function resolveStateAndProjectForCwd(cwd, explicitStateDir = null, sessi
     }
   };
 
-  let binding;
-  if (explicitStateDir) {
-    const sd = path.resolve(explicitStateDir);
-    const cfg = readCfg(sd);
-    const explicitProj = cfg.default_project && cfg.default_project !== "default" ? cfg.default_project : null;
-    binding = { stateDir: sd, projectId: explicitProj || deriveProjectIdFromCwd(root), workspace: root };
-  } else if (localStateDir) {
-    const cfg = readCfg(localStateDir);
-    const explicitProj = cfg.default_project && cfg.default_project !== "default" ? cfg.default_project : null;
-    binding = {
-      stateDir: localStateDir,
-      projectId: explicitProj || deriveProjectIdFromCwd(root),
-      workspace: cfg.default_workspace || root
-    };
-  } else {
-    binding = { stateDir: defaultGlobalStateDir(), projectId: deriveProjectIdFromCwd(root), workspace: root };
+  // Keep session_id pinned ONLY while cwd stays inside pinned.workspace and isolation mode matches config.
+  if (sidStr) {
+    const sessPath = resolveContained(lookupState, "sessions.json");
+    if (fs.existsSync(sessPath)) {
+      try {
+        const map = readRawJsonFile(sessPath);
+        const pinned = map && typeof map === "object" ? map[sidStr] : null;
+        if (pinned && pinned.stateDir && pinned.projectId && pinned.workspace) {
+          const rel = path.relative(path.resolve(pinned.workspace), resolvedCwd);
+          const insidePinned = !rel.startsWith("..") && !path.isAbsolute(rel);
+          if (insidePinned && (!explicitStateDir || path.resolve(pinned.stateDir) === lookupState)) {
+            const pinnedCfg = readCfg(pinned.stateDir);
+            const wantIsolated = Boolean(pinnedCfg?.hooks?.isolate_by_session) && sidStr !== "default";
+            if (Boolean(pinned.isolated_by_session) === wantIsolated) {
+              return pinned;
+            }
+          }
+        }
+      } catch {
+        // Ignore unreadable sessions cache and re-derive cleanly.
+      }
+    }
   }
 
-  if (sessionId) {
+  const { root, localStateDir } = findWorkspaceRoot(resolvedCwd);
+
+  let stateDir;
+  let cfg;
+  let baseProjectId;
+  let workspace;
+  if (explicitStateDir) {
+    stateDir = path.resolve(explicitStateDir);
+    cfg = readCfg(stateDir);
+    const explicitProj = cfg.default_project && cfg.default_project !== "default" ? cfg.default_project : null;
+    baseProjectId = explicitProj || deriveProjectIdFromCwd(root);
+    workspace = root;
+  } else if (localStateDir) {
+    stateDir = localStateDir;
+    cfg = readCfg(localStateDir);
+    const explicitProj = cfg.default_project && cfg.default_project !== "default" ? cfg.default_project : null;
+    baseProjectId = explicitProj || deriveProjectIdFromCwd(root);
+    workspace = cfg.default_workspace || root;
+  } else {
+    stateDir = defaultGlobalStateDir();
+    cfg = readCfg(stateDir);
+    baseProjectId = deriveProjectIdFromCwd(root);
+    workspace = root;
+  }
+
+  const wantIsolated = Boolean(cfg?.hooks?.isolate_by_session) && Boolean(sidStr && sidStr !== "default");
+  const binding = {
+    stateDir,
+    projectId: wantIsolated ? deriveSessionProjectId(baseProjectId, sidStr) : baseProjectId,
+    workspace
+  };
+
+  if (sidStr) {
     try {
       withProjectLock(lookupState, "__sessions__", () => {
         const sessPath = resolveContained(lookupState, "sessions.json");
@@ -307,7 +333,7 @@ export function resolveStateAndProjectForCwd(cwd, explicitStateDir = null, sessi
             map = {};
           }
         }
-        map[String(sessionId)] = { ...binding, pinned_at: nowIso() };
+        map[sidStr] = { ...binding, isolated_by_session: wantIsolated, pinned_at: nowIso() };
         const entries = Object.entries(map);
         if (entries.length > 200) {
           entries.sort((a, b) => String(b[1]?.pinned_at || "").localeCompare(String(a[1]?.pinned_at || "")));

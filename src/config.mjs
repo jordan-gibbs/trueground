@@ -115,6 +115,7 @@ export function defaultConfig() {
       block_on_minor: false,
       require_clear_on_commit: true,
       skip_blind_on_stop: true,
+      isolate_by_session: false,
       turn_timeout_ms: 180_000,
       total_timeout_ms: 270_000
     },
@@ -207,6 +208,8 @@ function applyEnvOverrides(cfg, env = process.env) {
   }
 
   if (env.TRUEGROUND_EVIDENCE_DIR) out.evidence_dir = path.resolve(env.TRUEGROUND_EVIDENCE_DIR);
+  const isolateSession = parseBoolEnv(env.TRUEGROUND_ISOLATE_BY_SESSION);
+  if (isolateSession !== undefined) out.hooks.isolate_by_session = isolateSession;
   const landscapeEnabled = parseBoolEnv(env.TRUEGROUND_LANDSCAPE_ENABLED);
   if (landscapeEnabled !== undefined) out.landscape.enabled = landscapeEnabled;
   if (env.TRUEGROUND_LANDSCAPE_URL) out.landscape.api_url = String(env.TRUEGROUND_LANDSCAPE_URL).trim();
