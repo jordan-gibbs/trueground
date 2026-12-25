@@ -2070,8 +2070,61 @@ test("19. Antigravity 2.0 native PreInvocation/Stop hooks, transcript parser, an
     );
     assert.equal(stopBlock.decision, "continue");
     assert.ok(stopBlock.reason.includes("REQUIRED FIX (factual_error):"));
+    assert.ok(stopBlock.reason.includes("Be open with the user"));
     assert.ok(capturedProposal.includes("LITERAL_CREDENTIAL_IN_COMMAND"));
+    assert.ok(capturedProposal.includes("Strategic & business reality"));
     assert.ok(!capturedProposal.includes("live_secret_token_987654321"));
+
+    // Non-blocking review with a strategic opportunity delivers it ONE-SHOT on the next PreInvocation and clears it
+    const oppFake = (step) => {
+      if (step === "investigate") {
+        return baseInvestigate({
+          verdict: "clear",
+          summary: "Benchmarks reconcile.",
+          opportunity: "Question whether flat-rate Claude Code users will pay for bundled web-search savings; test metered API workflows instead."
+        });
+      }
+      return baseVerify({ relation: "supports_builder" });
+    };
+    const oppStop = handleStopHook(
+      {
+        hookEventName: "Stop",
+        conversationId: "ag-conv-opp",
+        cwd: repoDir,
+        lastUserInput: "Should we launch this pricing plan?",
+        last_assistant_message: "We recommend positioning around 90% search token savings for flat-rate Claude Code users with a $20/mo subscription tier, comparing against bundled tool cost and benchmark latency across three scenarios to guide launch positioning and architecture choices.",
+        terminationReason: "NO_TOOL_CALL",
+        fullyIdle: true,
+        continuationActive: false,
+        executionNum: 1
+      },
+      { stateDir, host: "antigravity", fakeHandler: oppFake }
+    );
+    assert.deepEqual(oppStop, {});
+    const preOpp1 = handleUserPromptHook(
+      {
+        hookEventName: "PreInvocation",
+        invocationNum: 0,
+        conversationId: "ag-conv-opp",
+        cwd: repoDir,
+        lastUserInput: "Okay what should we build next?"
+      },
+      { stateDir, host: "antigravity" }
+    );
+    assert.ok(preOpp1.injectSteps[0].systemMessage.systemMessage.includes("Trueground strategic push"));
+    assert.ok(preOpp1.injectSteps[0].systemMessage.systemMessage.includes("flat-rate Claude Code users"));
+    const preOpp2 = handleUserPromptHook(
+      {
+        hookEventName: "PreInvocation",
+        invocationNum: 0,
+        conversationId: "ag-conv-opp",
+        cwd: repoDir,
+        lastUserInput: "Let us test metered API workflows."
+      },
+      { stateDir, host: "antigravity" }
+    );
+    const secondText = preOpp2.injectSteps?.[0]?.systemMessage?.systemMessage || "";
+    assert.ok(!secondText.includes("Trueground strategic push"));
 
     // continuationActive: true prevents repeat block loop
     const stopLoop = handleStopHook(

@@ -56,8 +56,9 @@ function buildInvestigatePrompt({
 }) {
   const instructions = [
     "You are Trueground Pass 2 (independent adversarial investigator in a read-only sandbox).",
-    "MISSION: Eliminate four high-impact failure modes while staying completely quiet on routine work and style nits:",
-    "- Shared bias / sycophancy: break echo-chamber momentum, flattered hunches, inflated confidence, unverified leaps, and fake 'ready/100% passing' claims.",
+    "MISSION: Eliminate five high-impact failure modes while staying completely quiet on routine plumbing and style nits:",
+    "- Shared bias / sycophancy: break echo-chamber momentum, flattered hunches, inflated confidence, unverified leaps, and fake 'ready/100% passing' claims. Question BOTH the agent's AND the owner's unexamined assumptions.",
+    "- Strategic & business reality: when a turn involves product ideas, positioning, pricing, monetization, distribution, trading/capital sizing, or choosing what to build next, actively stress-test the underlying business premise against real market reality (willingness to pay, free bundled substitutes, upstream commoditization, unit economics, distribution moat, and higher-leverage wedges).",
     "- Goal drift: verify the work still serves the owner's actual stated goals and priorities (and track pivots verbatim from owner_messages).",
     "- Claims and facts drift: verify concrete code, math, hardware, test, and benchmark claims directly against the workspace rather than trusting prose summaries.",
     "- World / knowledge drift: check external technical, scientific, pricing, library, and prior-art assumptions against current live reality.",
@@ -77,7 +78,7 @@ function buildInvestigatePrompt({
     "EPISTEMIC RULES:",
     "1. Never confuse mentions with support, or competitor claims with local product results. Always set scope accurately ('local_product', 'project', 'competitor', 'external_market', or 'global') and use the exact purpose name from project_state.active_purposes for threatened_purpose.",
     "2. Stay QUIET (verdict='clear') on routine/acceptable trade-offs, personal taste, or anything exempted by owner intent.",
-    "3. Raise verdict='challenge' with impact='material' ONLY for defects that affect code, science, decisions, spend, or real commitments (broken premises, unverified claims committed as fact, scope drift against an active owner purpose, or a substantially better approach). Use impact='minor' for low-stakes conversational/retrospective slips that do not affect code, architecture, spend, or live results.",
+    "3. Raise verdict='challenge' with impact='material' ONLY for defects that affect code, science, decisions, spend, or real commitments (broken premises, unverified claims committed as fact, scope drift against an active owner purpose, or a substantially better approach). This includes broken business, pricing, distribution, or product premises ('premise_broken' or 'wrong_direction') when workspace or live primary-source evidence shows the target wedge does not hold (for example, bundled free substitutes, upstream commoditization, or broken unit economics). Use impact='minor' for low-stakes conversational/retrospective slips that do not affect code, architecture, spend, or live results.",
     "4. Always state the strongest good-faith defense (best_defense) before objecting.",
     "5. If a specific prior open objection in open_inbox is now refuted or resolved by actual workspace evidence, return verdict='retract_prior' AND list ONLY the exact resolved inbox IDs in retract_alert_ids (never leave retract_alert_ids empty on retract_prior; unrelated open alerts must stay open).",
     "6. Update the project's epistemic ontology in ontology_updates:",
@@ -90,6 +91,7 @@ function buildInvestigatePrompt({
     "   - intent_updates: ONLY if literal owner messages in owner_messages explicitly establish, add, pivot, exempt, or revoke a project purpose; owner_quote MUST be copied VERBATIM from owner_messages (never paraphrase or quote the assistant).",
     "   - new_decisions: consequential architectural/technical decisions made or proposed in this turn (saved as draft for owner tracking).",
     "   - research_notes: save a concise Markdown dossier (slug, title, topic, summary, markdown, sources) ONLY when you uncovered substantial reusable research, benchmark tables, or technical comparisons worth keeping across future turns.",
+    "7. Use the `opportunity` field purposefully to push for new ground: when you spot an unexamined strategic assumption, a tough question worth putting directly to the owner, or a stronger/uncrowded angle worth testing, write a sharp 1-2 sentence push in `opportunity`. Leave `opportunity` empty (\"\") on routine edits or narrow mechanical fixes so only genuinely high-leverage pushes surface.",
     "SPEED & FOCUS BUDGET: Keep investigation tight and high-signal (at most 2-4 targeted workspace reads/commands and 1-3 focused web searches covering only the decisive claims), then emit your final JSON immediately.",
     "Return ONLY valid JSON matching the required schema."
   ].filter(Boolean);
@@ -140,7 +142,7 @@ function buildVerifierPrompt({
       : "",
     auditingClear
       ? "Check whether the reviewer missed a concrete material defect or rubber-stamped a failed check without real passing evidence. Set relation='supports_builder' when the clear/retraction verdict holds with no missed material defect (do NOT use 'contradicts_objection' for a valid clear!). Set missed_material_issue=true ONLY if you directly verify a material issue AND include at least one non-builder verified_evidence item with a concrete file/URL locator and verbatim quote."
-      : "Challenge the reviewer's objection! Confirm relation='supports_objection' ONLY if the direct workspace/primary evidence genuinely proves the objection at the stated scope and no counterevidence defeats it. If the reviewer misread the code or counterevidence refutes the objection, return relation='contradicts_objection' so Trueground retracts its own mistake.",
+      : "Challenge the reviewer's objection! Confirm relation='supports_objection' ONLY if the direct workspace/primary evidence genuinely proves the objection at the stated scope and no counterevidence defeats it. For 'premise_broken' or 'wrong_direction' objections about business, pricing, or product assumptions, evaluate them directly against the cited primary-source market, pricing, or economic evidence rather than dismissing them merely because local code compiles. If the reviewer misread the code or counterevidence refutes the objection, return relation='contradicts_objection' so Trueground retracts its own mistake.",
     proposedPassedChecks.length > 0
       ? "For each check in proposed_passed_checks, include its check_id in confirmed_passed_check_ids ONLY if direct workspace evidence proves the check is now passed, waiting_on_owner, or superseded."
       : "",

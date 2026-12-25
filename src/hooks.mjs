@@ -530,8 +530,8 @@ export function evaluateStopSignificance({
     /\b(pass(ed|ing)|completed|implemented|shipped|finished|benchmark|results?:)\b/i.test(ast);
 
   const substantiveAdvice =
-    ast.length >= 320 &&
-    (/\b(recommend|architecture|design|trade[- ]?off|option|benchmark|pricing|cost|compare|frontier|should use|plan|hypothesis|evidence|because|instead of|vs\.?)\b/i.test(ast) ||
+    ast.length >= 200 &&
+    (/\b(recommend|architecture|design|trade[- ]?off|option|benchmark|pricing|cost|compare|frontier|should use|plan|hypothesis|evidence|because|instead of|vs\.?|business|market|monetiz\w*|positioning|distribution|launch|startup|moat|buyer|customer|willingness to pay|wedge)\b/i.test(ast) ||
       /\|.+\|.+\|/.test(ast) ||
       /\$\d|\d+(\.\d+)?%/.test(ast));
 
@@ -578,6 +578,7 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, host = nul
   const cfg = loadConfig(resolved.stateDir);
   if (cfg.hooks?.enabled === false) return hookHost === "cursor" ? { continue: true } : {};
 
+  let pendingOpp = null;
   const { doc } = mutateProject(
     resolved.stateDir,
     resolved.projectId,
@@ -605,6 +606,10 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, host = nul
       }
       if (d.hook_meta?.sessions?.[sid]) {
         d.hook_meta.sessions[sid].consecutive_blocks = 0;
+        if (d.hook_meta.sessions[sid].pending_opportunity) {
+          pendingOpp = d.hook_meta.sessions[sid].pending_opportunity;
+          d.hook_meta.sessions[sid].pending_opportunity = null;
+        }
       }
       return d;
     },
@@ -617,13 +622,23 @@ export function handleUserPromptHook(payload = {}, { stateDir = null, host = nul
   const activePurposes = doc.intent?.active_purposes || [];
   const lastErr = getSessionMeta(doc, sid).last_error || null;
 
-  if (openChallenges.length === 0 && failedChecks.length === 0 && reconsiderDecs.length === 0 && activePurposes.length === 0 && !lastErr) {
+  if (
+    openChallenges.length === 0 &&
+    failedChecks.length === 0 &&
+    reconsiderDecs.length === 0 &&
+    activePurposes.length === 0 &&
+    !lastErr &&
+    !pendingOpp
+  ) {
     return hookHost === "cursor" ? { continue: true } : {};
   }
 
   const notes = [];
   if (lastErr) {
     notes.push(`Notice: previous Trueground review did not complete (${lastErr.code}: ${String(lastErr.message || "").slice(0, 120)}).`);
+  }
+  if (pendingOpp && pendingOpp.text) {
+    notes.push(`Trueground strategic push (rev ${pendingOpp.rev}, non-blocking): ${pendingOpp.text} (Raise this openly with the user if relevant and challenge unexamined assumptions.)`);
   }
   if (activePurposes.length > 0) {
     notes.push(`Owner goals: ${activePurposes.map((p) => `${p.purpose} ("${p.owner_quote.slice(0, 90)}")`).join("; ")}`);
@@ -733,7 +748,7 @@ export function formatBlockReason(receipt) {
     lines.push(`OPTIONAL SUGGESTION (non-blocking): ${receipt.opportunity}`);
   }
   lines.push("");
-  lines.push("Action: Address the REQUIRED items above (or cite direct counter-evidence) before concluding.");
+  lines.push("Action: Address the REQUIRED items above (or cite direct counter-evidence) before concluding. Be open with the user: briefly mention what Trueground caught (and any key strategic challenge or question worth raising with them) instead of silently hiding the intervention.");
   return lines.join("\n");
 }
 
@@ -927,6 +942,9 @@ export function handleStopHook(payload = {}, { stateDir = null, host = null, fak
       ((receipt.ontology_delta?.checks_failed?.length || 0) > 0 || verifierMissedSubstantiated)) ||
     verifierMissedSubstantiated;
 
+  const oppText = !shouldBlock && typeof receipt.opportunity === "string" ? receipt.opportunity.trim() : "";
+  const nextPendingOpp = oppText.length >= 12 ? { rev: receipt.revision, text: oppText.slice(0, 420), at: now() } : null;
+
   mutateProject(
     resolved.stateDir,
     resolved.projectId,
@@ -935,6 +953,7 @@ export function handleStopHook(payload = {}, { stateDir = null, host = null, fak
         last_reviewed_hash: sig.turnHash,
         awaiting_recheck: false,
         last_error: receipt.verifier_error || null,
+        pending_opportunity: nextPendingOpp,
         consecutive_blocks: shouldBlock ? Number(prevMeta.consecutive_blocks || 0) + 1 : 0,
         ...(shouldBlock ? { last_block_at: now(), last_blocked_prompt_hash: promptHash } : {})
       }),
