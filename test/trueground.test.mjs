@@ -52,7 +52,7 @@ import { estimateLandscapeSavings, lookupLandscapeEvidence, resolveLandscapeEndp
 import { handleMcpRequest } from "../src/mcp.mjs";
 import { buildCompactOntologyContext, recordLivingDecision, retireAxiom, upsertAxiom, upsertHypothesis } from "../src/ontology.mjs";
 import { extractVerifiedPartialCorrection, runPass0Triage, runReview } from "../src/review.mjs";
-import { createRuntime } from "../src/runtime.mjs";
+import { createRuntime, parseClaudeStreamOutput } from "../src/runtime.mjs";
 import { computeStats, formatStatsCard, formatStatsShare, sanitizeShareText } from "../src/stats.mjs";
 import { deriveSessionProjectId, loadProject, mutateProject, resolveStateAndProjectForCwd } from "../src/store.mjs";
 import { runDecisionWatches } from "../src/watch.mjs";
@@ -3421,6 +3421,159 @@ test("25. v1.3.0 generalized Pass 0 triage across all providers, web-check overr
     assert.equal(parsedSetup.config.triage.provider, "gemini");
     assert.equal(parsedSetup.config.triage.model, "gemini-3.1-flash-lite");
     assert.equal(parsedSetup.config.triage.min_risk_score, 6);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("26. v1.3.1 scheduled-task XML cron skip, Claude CLI stream-json tool trace capture, verifier_trace persistence, and stats web_verification metrics", () => {
+  const tmp = makeTmpDir();
+  const stateDir = path.join(tmp, ".trueground");
+  const repoDir = path.join(tmp, "repo");
+  fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true });
+
+  try {
+    // 1. <scheduled-task ...> XML wrapper is skipped by detectAutomatedSession and Stop hook with zero orphan files
+    const xmlCronPrompt = '<scheduled-task name="verify-first-paid-check" file="C:\\Users\\alice\\.claude\\scheduled-tasks\\verify-first-paid-check\\SKILL.md">\nThis is an automated run of a scheduled task. Check receipts.';
+    assert.equal(detectAutomatedSession({ inlinePrompt: xmlCronPrompt }).isAutomated, true);
+    assert.equal(detectAutomatedSession({ inlinePrompt: "This is an automated run of a scheduled task. Run daily check." }).isAutomated, true);
+    assert.equal(detectAutomatedSession({ inlinePrompt: `${xmlCronPrompt}\nPlease trueground this report.` }).isAutomated, false);
+
+    let revCount = 0;
+    const hookFake = (step) => {
+      if (step === "investigate") {
+        revCount += 1;
+        return baseInvestigate({ verdict: "clear" });
+      }
+      return baseVerify();
+    };
+    setConfigKey(stateDir, "hooks.isolate_by_session", "true");
+    const stopXml = handleStopHook(
+      { cwd: repoDir, session_id: "xml-cron-1", prompt: xmlCronPrompt, last_assistant_message: "All checks complete and ready to ship." },
+      { stateDir, host: "claude", fakeHandler: hookFake }
+    );
+    assert.deepEqual(stopXml, {});
+    assert.equal(revCount, 0);
+    assert.equal(fs.existsSync(path.join(stateDir, "projects")), false);
+
+    // 2. parseClaudeStreamOutput captures WebSearch, WebFetch, Read/Grep, separates failed searches/reads, ignores StructuredOutput, and supports legacy json fallback
+    const streamNdjson = [
+      JSON.stringify({ type: "system", subtype: "init" }),
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          content: [
+            { type: "tool_use", id: "t1", name: "WebSearch", input: { query: "site:resend.com api keys sending access contacts" } },
+            { type: "tool_use", id: "t2", name: "WebFetch", input: { url: "https://resend.com/docs/dashboard/api-keys/introduction" } },
+            { type: "tool_use", id: "t3", name: "WebSearch", input: { query: "failing search query" } },
+            { type: "tool_use", id: "t4", name: "Read", input: { file_path: "src/config.mjs" } },
+            { type: "tool_use", id: "t5", name: "Read", input: { file_path: "src/missing.mjs" } },
+            { type: "tool_use", id: "t6", name: "StructuredOutput", input: { relation: "supports_objection" } }
+          ]
+        }
+      }),
+      JSON.stringify({
+        type: "user",
+        message: {
+          content: [
+            { type: "tool_result", tool_use_id: "t1", is_error: false, content: "ok" },
+            { type: "tool_result", tool_use_id: "t2", is_error: false, content: "ok" },
+            { type: "tool_result", tool_use_id: "t3", is_error: true, content: "network error" },
+            { type: "tool_result", tool_use_id: "t4", is_error: false, content: "ok" },
+            { type: "tool_result", tool_use_id: "t5", is_error: true, content: "ENOENT" }
+          ]
+        }
+      }),
+      JSON.stringify({
+        type: "result",
+        subtype: "success",
+        structured_output: { relation: "supports_objection", reason: "Confirmed." },
+        usage: { input_tokens: 1000, cache_read_input_tokens: 400, cache_creation_input_tokens: 100, output_tokens: 200 },
+        total_cost_usd: 0.042
+      })
+    ].join("\n");
+
+    const parsedStream = parseClaudeStreamOutput(streamNdjson);
+    assert.equal(parsedStream.data.relation, "supports_objection");
+    assert.equal(parsedStream.usage.input_tokens, 1500);
+    assert.equal(parsedStream.usage.cached_input_tokens, 400);
+    assert.equal(parsedStream.usage.cost_usd, 0.042);
+    assert.deepEqual(parsedStream.trace.web_searches, [
+      "site:resend.com api keys sending access contacts",
+      "fetch:https://resend.com/docs/dashboard/api-keys/introduction"
+    ]);
+    assert.deepEqual(parsedStream.trace.web_searches_failed, ["failing search query"]);
+    assert.deepEqual(parsedStream.trace.commands_run, ["Read src/config.mjs", "Read src/missing.mjs"]);
+    assert.deepEqual(parsedStream.trace.commands_failed, [{ command: "Read src/missing.mjs", exit_code: 1 }]);
+
+    const legacyJson = JSON.stringify({
+      type: "result",
+      subtype: "success",
+      structured_output: { tier: "skip", risk_score: 1 },
+      usage: { input_tokens: 200, output_tokens: 30 },
+      total_cost_usd: 0.001
+    });
+    const parsedLegacy = parseClaudeStreamOutput(legacyJson);
+    assert.equal(parsedLegacy.data.risk_score, 1);
+    assert.deepEqual(parsedLegacy.trace.web_searches, []);
+
+    // 3. runReview persists verifier_trace, and computeStats + formatStatsCard report Pass 2 & Pass 3 web searches and cited public URLs
+    const rec = runReview({
+      stateDir,
+      projectId: "web-stats-proj",
+      goal: "Verify Resend key permissions",
+      proposal: "A sending-only key can upload contacts.",
+      phase: "committing",
+      skipBlind: true,
+      fakeHandler: (step) => {
+        if (step === "investigate") {
+          return baseInvestigate({
+            verdict: "challenge",
+            summary: "Sending-only key cannot manage audiences/contacts.",
+            objection: {
+              category: "factual_error",
+              impact: "material",
+              is_factual_error: true,
+              scope: "global",
+              threatened_purpose: "",
+              claim: "A sending-only key can upload contacts.",
+              anchor: "proposal",
+              best_defense: "Confused Full Access with Sending Access.",
+              reason: "Resend docs require Full Access for audience/contact endpoints.",
+              next_check: "Create a Full Access API key.",
+              evidence: [{ locator: "https://resend.com/docs/dashboard/api-keys/introduction", quote: "Sending access keys can only send emails.", origin: "public_primary", source_family: "web:resend.com", scope: "global" }]
+            }
+          });
+        }
+        return baseVerify({
+          relation: "supports_objection",
+          verified_evidence: [{ locator: "https://resend.com/docs/dashboard/api-keys/introduction", quote: "Full access required.", origin: "public_primary", source_family: "web:resend.com", scope: "global" }]
+        });
+      }
+    });
+    assert.ok(rec.verifier_trace && Array.isArray(rec.verifier_trace.web_searches));
+
+    // Seed trace web_searches onto the stored review to test stats aggregation across both passes
+    mutateProject(stateDir, "web-stats-proj", (doc) => {
+      doc.reviews[0].investigation_trace = { commands_run: ["Read a.mjs"], commands_failed: [], web_searches: ["resend api key permissions", "resend audiences api"] };
+      doc.reviews[0].verifier_trace = { commands_run: [], commands_failed: [], web_searches: ["fetch:https://resend.com/docs/dashboard/api-keys/introduction"] };
+    });
+
+    const st = computeStats(stateDir, { projectId: "web-stats-proj" });
+    assert.equal(st.web_verification.pass2_web_reviews, 1);
+    assert.equal(st.web_verification.pass2_web_searches, 2);
+    assert.equal(st.web_verification.pass3_web_reviews, 1);
+    assert.equal(st.web_verification.pass3_web_searches, 1);
+    assert.equal(st.web_verification.any_web_reviews, 1);
+    assert.equal(st.web_verification.pass2_cited_public_urls, 1);
+    assert.equal(st.web_verification.pass3_cited_public_urls, 1);
+    assert.equal(st.web_verification.any_cited_public_urls, 1);
+    assert.equal(st.web_verification.cited_public_on_web_reviews_pct, 100);
+
+    const card = formatStatsCard(st);
+    assert.ok(card.includes("Web verification:"));
+    assert.ok(card.includes("1/1 ran web (P2:2, P3:1) | 1 cited public URLs"));
+    assert.ok(!card.includes("\u2014"));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

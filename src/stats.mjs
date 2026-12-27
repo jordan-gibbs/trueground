@@ -64,7 +64,23 @@ export function computeStats(stateDir, { projectId = null, days = null, nowMs = 
   let triageSkipped = 0;
   let triageForwarded = 0;
   let triageWebOverrides = 0;
+  let p2WebReviews = 0;
+  let p2WebSearches = 0;
+  let p3WebReviews = 0;
+  let p3WebSearches = 0;
+  let anyWebReviews = 0;
+  let p2CitedPublic = 0;
+  let p3CitedPublic = 0;
+  let anyCitedPublic = 0;
+  let anyCitedOnWebReviews = 0;
   const latencies = [];
+  const isPublicUrlEv = (e) =>
+    Boolean(
+      e &&
+        (/^https?:\/\//i.test(String(e.locator || "")) ||
+          e.origin === "public_primary" ||
+          e.origin === "public_secondary")
+    );
   const byCategory = {};
   const catches = [];
   const activeProjects = new Set();
@@ -147,6 +163,34 @@ export function computeStats(stateDir, { projectId = null, days = null, nowMs = 
         estTokensSaved += Number(r.landscape.savings?.est_tokens_saved || 0);
         estWebSearchesAvoided += Number(r.landscape.savings?.est_web_searches_avoided || 0);
       }
+
+      const p2Ws = Array.isArray(r.investigation_trace?.web_searches) ? r.investigation_trace.web_searches.length : 0;
+      const p3Ws = Array.isArray(r.verifier_trace?.web_searches) ? r.verifier_trace.web_searches.length : 0;
+      const hasP2Web = p2Ws > 0;
+      const hasP3Web = p3Ws > 0;
+      const hasAnyWeb = hasP2Web || hasP3Web;
+      if (hasP2Web) {
+        p2WebReviews += 1;
+        p2WebSearches += p2Ws;
+      }
+      if (hasP3Web) {
+        p3WebReviews += 1;
+        p3WebSearches += p3Ws;
+      }
+      if (hasAnyWeb) anyWebReviews += 1;
+
+      const hasP2Pub = Array.isArray(r.objection?.evidence) && r.objection.evidence.some(isPublicUrlEv);
+      const p3AllEv = [
+        ...(Array.isArray(r.verifier_result?.verified_evidence) ? r.verifier_result.verified_evidence : []),
+        ...(Array.isArray(r.verifier_result?.counter_evidence) ? r.verifier_result.counter_evidence : [])
+      ];
+      const hasP3Pub = p3AllEv.some(isPublicUrlEv);
+      if (hasP2Pub) p2CitedPublic += 1;
+      if (hasP3Pub) p3CitedPublic += 1;
+      if (hasP2Pub || hasP3Pub) {
+        anyCitedPublic += 1;
+        if (hasAnyWeb) anyCitedOnWebReviews += 1;
+      }
     }
   }
 
@@ -195,6 +239,17 @@ export function computeStats(stateDir, { projectId = null, days = null, nowMs = 
       forwarded: triageForwarded,
       web_overrides: triageWebOverrides
     },
+    web_verification: {
+      pass2_web_reviews: p2WebReviews,
+      pass2_web_searches: p2WebSearches,
+      pass3_web_reviews: p3WebReviews,
+      pass3_web_searches: p3WebSearches,
+      any_web_reviews: anyWebReviews,
+      pass2_cited_public_urls: p2CitedPublic,
+      pass3_cited_public_urls: p3CitedPublic,
+      any_cited_public_urls: anyCitedPublic,
+      cited_public_on_web_reviews_pct: anyWebReviews > 0 ? Math.round((anyCitedOnWebReviews / anyWebReviews) * 1000) / 10 : null
+    },
     recent_catches: catches.slice(0, 3)
   };
 }
@@ -234,6 +289,12 @@ export function formatStatsCard(stats) {
       `Pass 0 risk triage:           ${stats.triage.skipped}/${stats.triage.turns_triaged} skipped (${skipPct}%), ${stats.triage.web_overrides} web-check override(s)`
     );
   }
+  if (stats.web_verification && (stats.web_verification.any_web_reviews > 0 || stats.web_verification.any_cited_public_urls > 0)) {
+    const wv = stats.web_verification;
+    lines.push(
+      `Web verification:             ${wv.any_web_reviews}/${stats.total_reviews} ran web (P2:${wv.pass2_web_searches}, P3:${wv.pass3_web_searches}) | ${wv.any_cited_public_urls} cited public URLs`
+    );
+  }
   if (stats.landscape_savings.cards_used > 0) {
     lines.push(
       `Est. landscape savings:       ${stats.landscape_savings.cards_used} cards | ~${stats.landscape_savings.est_tokens_saved.toLocaleString()} tokens & ${stats.landscape_savings.est_web_searches_avoided} web searches saved`
@@ -269,6 +330,12 @@ export function formatStatsShare(stats) {
     const skipPct = Math.round((stats.triage.skipped / stats.triage.turns_triaged) * 1000) / 10;
     lines.push(
       `Pass 0 risk triage:           ${stats.triage.skipped}/${stats.triage.turns_triaged} skipped (${skipPct}%), ${stats.triage.web_overrides} web-check override(s)`
+    );
+  }
+  if (stats.web_verification && (stats.web_verification.any_web_reviews > 0 || stats.web_verification.any_cited_public_urls > 0)) {
+    const wv = stats.web_verification;
+    lines.push(
+      `Web verification:             ${wv.any_web_reviews}/${stats.total_reviews} ran web (P2:${wv.pass2_web_searches}, P3:${wv.pass3_web_searches}) | ${wv.any_cited_public_urls} cited public URLs`
     );
   }
   if (stats.landscape_savings.cards_used > 0) {

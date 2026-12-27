@@ -487,6 +487,109 @@ function parseCodexTrace(jsonl) {
   return { commands_run: commands, commands_failed: failedCommands, web_searches: webSearches, usage };
 }
 
+export function parseClaudeStreamOutput(stdout) {
+  const raw = String(stdout || "").trim();
+  if (!raw) throw new TruegroundError("EMPTY_PROVIDER_OUTPUT", "Claude returned empty output.");
+
+  const commands = [];
+  const failedCommands = [];
+  const webEntries = [];
+  const webFailed = [];
+  const toolCallsById = new Map();
+  let envelope = null;
+
+  const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  for (const line of lines) {
+    if (!line.startsWith("{")) continue;
+    let ev;
+    try {
+      ev = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (ev?.type === "result") {
+      envelope = ev;
+      continue;
+    }
+    const blocks = Array.isArray(ev?.message?.content) ? ev.message.content : [];
+    if (ev?.type === "assistant") {
+      for (const b of blocks) {
+        if (b?.type !== "tool_use") continue;
+        const name = String(b.name || "").trim();
+        if (!name || name === "StructuredOutput") continue;
+        const inp = b.input && typeof b.input === "object" ? b.input : {};
+        if (name === "WebSearch") {
+          const q = String(inp.query || "").trim();
+          const entry = { id: b.id || null, kind: "web", label: q || "WebSearch" };
+          if (b.id) toolCallsById.set(b.id, entry);
+          if (q) webEntries.push(entry);
+        } else if (name === "WebFetch") {
+          const url = String(inp.url || "").trim();
+          const label = url ? `fetch:${url}` : "WebFetch";
+          const entry = { id: b.id || null, kind: "web", label };
+          if (b.id) toolCallsById.set(b.id, entry);
+          if (url) webEntries.push(entry);
+        } else {
+          const target = String(inp.file_path || inp.path || inp.pattern || inp.command || "").trim();
+          const desc = target ? `${name} ${target}`.slice(0, 220) : name;
+          const entry = { id: b.id || null, kind: "cmd", label: desc };
+          if (b.id) toolCallsById.set(b.id, entry);
+          commands.push(desc);
+        }
+      }
+    } else if (ev?.type === "user") {
+      for (const b of blocks) {
+        if (b?.type !== "tool_result" || !b.is_error) continue;
+        const call = b.tool_use_id ? toolCallsById.get(b.tool_use_id) : null;
+        if (!call) continue;
+        call.failed = true;
+        if (call.kind === "web") {
+          webFailed.push(call.label);
+        } else {
+          failedCommands.push({ command: call.label, exit_code: 1 });
+        }
+      }
+    }
+  }
+
+  if (!envelope) {
+    envelope = extractJson(raw);
+  }
+  if (envelope && envelope.is_error === true) {
+    throw new TruegroundError("PROVIDER_ERROR", `Claude error: ${String(envelope.result || "").slice(0, 240)}`);
+  }
+  let data;
+  if (envelope?.structured_output && typeof envelope.structured_output === "object") {
+    data = envelope.structured_output;
+  } else if (typeof envelope?.result === "string" && envelope.result.trim()) {
+    data = extractJson(envelope.result);
+  } else {
+    throw new TruegroundError(
+      "EMPTY_PROVIDER_OUTPUT",
+      `Claude returned no structured output (${String(envelope?.subtype || "unknown")}).`
+    );
+  }
+  const u = envelope?.usage && typeof envelope.usage === "object" ? envelope.usage : {};
+  const usage = {
+    input_tokens: Number(u.input_tokens || 0) + Number(u.cache_read_input_tokens || 0) + Number(u.cache_creation_input_tokens || 0),
+    cached_input_tokens: Number(u.cache_read_input_tokens || 0),
+    output_tokens: Number(u.output_tokens || 0),
+    reasoning_output_tokens: 0,
+    cost_usd: Number(envelope?.total_cost_usd || 0)
+  };
+  const webSearches = webEntries.filter((e) => !e.failed).map((e) => e.label);
+  return {
+    data,
+    usage,
+    trace: {
+      commands_run: commands,
+      commands_failed: failedCommands,
+      web_searches: webSearches,
+      ...(webFailed.length > 0 ? { web_searches_failed: webFailed } : {})
+    }
+  };
+}
+
 function spawnSafe(executable, args, options = {}) {
   if (process.platform === "win32" && /\.(cmd|bat)$/i.test(executable)) {
     const comspec = process.env.ComSpec || process.env.COMSPEC || "cmd.exe";
@@ -681,7 +784,8 @@ export function runClaudeAgent({
       "--disable-slash-commands",
       "--no-session-persistence",
       "--no-chrome",
-      "--output-format", "json",
+      "--output-format", blind ? "json" : "stream-json",
+      ...(!blind ? ["--verbose"] : []),
       "--json-schema", JSON.stringify(schema)
     ];
     if (!blind && Array.isArray(addDirs)) {
@@ -715,35 +819,13 @@ export function runClaudeAgent({
       throw new TruegroundError("PROVIDER_NONZERO_EXIT", `Claude exited ${res.status}: ${detail}`);
     }
 
-    const envelope = extractJson(res.stdout);
-    if (envelope && envelope.is_error === true) {
-      throw new TruegroundError("PROVIDER_ERROR", `Claude error: ${String(envelope.result || "").slice(0, 240)}`);
-    }
-    let data;
-    if (envelope?.structured_output && typeof envelope.structured_output === "object") {
-      data = envelope.structured_output;
-    } else if (typeof envelope?.result === "string" && envelope.result.trim()) {
-      data = extractJson(envelope.result);
-    } else {
-      throw new TruegroundError(
-        "EMPTY_PROVIDER_OUTPUT",
-        `Claude returned no structured output (${String(envelope?.subtype || "unknown")}).`
-      );
-    }
-    const u = envelope?.usage && typeof envelope.usage === "object" ? envelope.usage : {};
-    const usage = {
-      input_tokens: Number(u.input_tokens || 0) + Number(u.cache_read_input_tokens || 0) + Number(u.cache_creation_input_tokens || 0),
-      cached_input_tokens: Number(u.cache_read_input_tokens || 0),
-      output_tokens: Number(u.output_tokens || 0),
-      reasoning_output_tokens: 0,
-      cost_usd: Number(envelope?.total_cost_usd || 0)
-    };
+    const parsed = parseClaudeStreamOutput(res.stdout);
     return {
       provider: "claude",
       model: model || "default",
-      data,
-      trace: { commands_run: [], commands_failed: [], web_searches: [] },
-      usage,
+      data: parsed.data,
+      trace: parsed.trace,
+      usage: parsed.usage,
       elapsed_ms
     };
   } finally {
@@ -1508,7 +1590,7 @@ export function createRuntime({
       verifierModel: verOff ? null : (verifierModel || "fake"),
       runBlind: (ctx) => ({ provider: reviewerProvider, model: reviewerModel || "fake", data: handler("blind", { ...ctx, provider: reviewerProvider, model: reviewerModel }), trace: { commands_run: [], web_searches: [] }, elapsed_ms: 1 }),
       runInvestigate: (ctx) => ({ provider: reviewerProvider, model: reviewerModel || "fake", data: handler("investigate", { ...ctx, provider: reviewerProvider, model: reviewerModel }), trace: { commands_run: ["read workspace"], web_searches: [] }, elapsed_ms: 1 }),
-      runVerify: (ctx) => ({ provider: verifierProvider, model: verifierModel || "fake", data: handler("verify", { ...ctx, provider: verifierProvider, model: verifierModel }), elapsed_ms: 1 }),
+      runVerify: (ctx) => ({ provider: verifierProvider, model: verifierModel || "fake", data: handler("verify", { ...ctx, provider: verifierProvider, model: verifierModel }), trace: { commands_run: [], commands_failed: [], web_searches: [] }, elapsed_ms: 1 }),
       runWatchLive: (ctx) => ({ provider: reviewerProvider, model: reviewerModel || "fake", data: handler("watch_live", { ...ctx, provider: reviewerProvider, model: reviewerModel }), trace: { commands_run: [], web_searches: [] }, elapsed_ms: 1 })
     };
   }

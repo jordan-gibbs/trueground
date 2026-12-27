@@ -1191,6 +1191,7 @@ export function runReview({
         ...(verifierError ? { verifier_error: verifierError } : {}),
         blind_opinion: blindRes?.data || null,
         investigation_trace: invRes.trace || { commands_run: [], commands_failed: [], web_searches: [] },
+        ...(verRes ? { verifier_trace: verRes.trace || { commands_run: [], commands_failed: [], web_searches: [] } } : {}),
         verdict: validVerdict ? inv.verdict : "invalid",
         route,
         route_reason: routeReason,

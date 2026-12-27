@@ -212,7 +212,7 @@ export function detectSubagentSession({
   return { isSubagent: false, reason: "main_or_ambiguous_session" };
 }
 
-const AUTOMATED_PROMPT_RE = /^(?:Run\s+the\s+[^\n]{1,80}\s+skill\s+now,?\s*headless\b|You\s+are\s+running\s+an\s+automated\b|Scheduled\s+task:|Cron\s+job:|\[automated\]|\[cron\])/i;
+const AUTOMATED_PROMPT_RE = /^(?:<scheduled-task\b|This\s+is\s+an\s+automated\s+run\s+of\s+a\s+scheduled\s+task\b|Run\s+the\s+[^\n]{1,80}\s+skill\s+now,?\s*headless\b|You\s+are\s+running\s+an\s+automated\b|Scheduled\s+task:|Cron\s+job:|\[automated\]|\[cron\])/i;
 
 /**
  * Fail-open detector for scheduled/headless cron automation prompts so recurring
