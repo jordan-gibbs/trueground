@@ -110,16 +110,16 @@ node bin/trueground.mjs setup
 Every command below is a single line so it runs identically in bash, zsh, and Windows PowerShell (quote comma-separated flag values if your shell splits unquoted commas):
 
 ```bash
-# Claude Code globally with Pass 0 auto triage (gpt-6-luna) + Codex Sol scout + Claude Sonnet verifier (default)
+# Claude Code globally with Codex Sol scout + Claude Sonnet verifier (default)
 trueground setup --non-interactive --scope global --mode hooks+mcp --host claude --reviewer codex --model gpt-6.2-sol --effort medium --verifier claude --verifier-model sonnet
 
 # Flagship maximum-recall variant (Codex Astra reviewer + Claude Sonnet verifier)
 trueground setup --non-interactive --scope global --mode hooks+mcp --host claude --reviewer codex --model gpt-6.3-astra --effort medium --verifier claude --verifier-model sonnet
 
-# Claude Code alone (Pass 0 Haiku triage + Claude Sonnet reviewer & verifier; no second CLI required)
+# Claude Code alone (Claude Sonnet reviewer & verifier; no second CLI required)
 trueground setup --non-interactive --scope global --mode hooks+mcp --host claude --reviewer claude --model sonnet --effort high --verifier claude --verifier-model sonnet
 
-# Codex CLI locally with native hooks + Pass 0 Haiku triage + Claude Sonnet reviewer + Codex Sol verifier (also adds .trueground/ to .gitignore)
+# Codex CLI locally with native hooks + Claude Sonnet reviewer + Codex Sol verifier (also adds .trueground/ to .gitignore)
 trueground setup --non-interactive --scope local --mode hooks+mcp --host codex --reviewer claude --model sonnet --verifier codex --verifier-model gpt-6.2-sol
 
 # Gemini CLI, Cursor, or Antigravity globally with native hooks
@@ -134,7 +134,7 @@ trueground setup --non-interactive --scope global --mode hooks+mcp --host claude
 # Auto-select opposite-vendor CLIs as a panel (one per distinct vendor)
 trueground setup --non-interactive --scope global --host claude --panel
 
-# Direct HTTP API (OpenAI, OpenRouter, or local Ollama/vLLM; verifier & Pass 0 triage inherit --base-url when also openai-compatible)
+# Direct HTTP API (OpenAI, OpenRouter, or local Ollama/vLLM; verifier inherits --base-url when also openai-compatible)
 trueground setup --non-interactive --scope global --mode prompt+mcp --host claude --reviewer openai-compatible --model gpt-6.2-sol --base-url https://openrouter.ai/api/v1 --api-key-env OPENROUTER_API_KEY
 ```
 
@@ -187,21 +187,21 @@ Trueground separates the **host agent** doing the work (`--host`) from the **rev
 | `cline` (Cline CLI) | `prompt+mcp`, `mcp` | `~/.cline/data/settings/cline_mcp_settings.json` | `.clinerules/trueground.md` (MCP stays global) |
 | `pi` (Pi Coding Agent) | `prompt+mcp` (CLI only; `--mode mcp` makes zero edits) | `~/.pi/agent/AGENTS.md` | `AGENTS.md` |
 
-### Reviewer, Verifier & Pass 0 Triage Providers (`--reviewer`, `--verifier`, `--triage`)
+### Reviewer & Verifier Providers (`--reviewer`, `--verifier`)
 
-| Provider | Read-Only Isolation | Balanced Scout / Flagship Examples | Auto Pass 0 Small Model |
-| :--- | :--- | :--- | :--- |
-| `codex` | `--sandbox read-only --ephemeral` | `gpt-6.2-sol`, `gpt-6.3-astra`, `gpt-6.1-terra` | `gpt-6-luna` (`low`) |
-| `claude` | `--tools Read,Grep,Glob,WebSearch,WebFetch --permission-mode dontAsk` (hooks off) | `sonnet`, `opus`, `claude-sonnet-5-6`, `claude-opus-5-6` | `haiku` |
-| `gemini` | `--approval-mode plan --skip-trust` | `auto`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.8-flash` | `gemini-3.1-flash-lite` |
-| `opencode` | Prompt-instructed read-only `opencode run --format json` (not OS-sandboxed) | Any `provider/model` from `opencode models` | `opencode/deepseek-v4.1-flash-free` (or live fast model) |
-| `copilot` | `--available-tools view,grep,glob --deny-tool write --deny-tool shell(*)` | `claude-sonnet-5-6`, `gpt-6.2-sol`, `claude-opus-5-6`, `gpt-6.3-astra` | `gpt-6-luna` / `claude-haiku-5-5` |
-| `cursor-agent` | Headless `agent -p --output-format json --trust` (no `--force`) | Any model from `agent models` | `composer-1` (or live fast model) |
-| `amp` | Prompt-instructed read-only `amp -x` (`--mode`, not OS-sandboxed) | `smart`, `deep` | `fast` |
-| `cline` | Plan mode `cline --plan --json --auto-approve false` | `claude-sonnet-5-6`, `gpt-6.2-sol`, `claude-opus-5-6` | `deepseek/deepseek-v4.1-flash` |
-| `pi` | `pi -p --mode json --tools read` (or `--no-tools` blind) | Any `provider/model` from `pi --list-models` | Live fast model (or provider default) |
-| `openai-compatible` | Stateless HTTP `POST /chat/completions` (no file or web tools) | `gpt-6.2-sol`, `gpt-6.3-astra`, OpenRouter IDs, local Ollama models | `gpt-6-luna` (OpenAI), `deepseek/deepseek-v4.1-flash` (OpenRouter), live small/configured model (local) |
-| `none` | Verifier or triage only: disables that pass | Single-pass or always-full review | Disables Pass 0 |
+| Provider | Read-Only Isolation | Balanced Scout / Flagship Examples |
+| :--- | :--- | :--- |
+| `codex` | `--sandbox read-only --ephemeral` | `gpt-6.2-sol`, `gpt-6.3-astra`, `gpt-6.1-terra` |
+| `claude` | `--tools Read,Grep,Glob,WebSearch,WebFetch --permission-mode dontAsk` (hooks off) | `sonnet`, `opus`, `claude-sonnet-5-6`, `claude-opus-5-6` |
+| `gemini` | `--approval-mode plan --skip-trust` | `auto`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.8-flash` |
+| `opencode` | Prompt-instructed read-only `opencode run --format json` (not OS-sandboxed) | Any `provider/model` from `opencode models` |
+| `copilot` | `--available-tools view,grep,glob --deny-tool write --deny-tool shell(*)` | `claude-sonnet-5-6`, `gpt-6.2-sol`, `claude-opus-5-6`, `gpt-6.3-astra` |
+| `cursor-agent` | Headless `agent -p --output-format json --trust` (no `--force`) | Any model from `agent models` |
+| `amp` | Prompt-instructed read-only `amp -x` (`--mode`, not OS-sandboxed) | `smart`, `deep` |
+| `cline` | Plan mode `cline --plan --json --auto-approve false` | `claude-sonnet-5-6`, `gpt-6.2-sol`, `claude-opus-5-6` |
+| `pi` | `pi -p --mode json --tools read` (or `--no-tools` blind) | Any `provider/model` from `pi --list-models` |
+| `openai-compatible` | Stateless HTTP `POST /chat/completions` (no file or web tools) | `gpt-6.2-sol`, `gpt-6.3-astra`, OpenRouter IDs, local Ollama models |
+| `none` | Verifier only: disables Pass 3 verification | Single-pass review |
 
 ## Cross-Vendor Oversight & Multi-Model Panels
 
@@ -265,14 +265,13 @@ Live web search is enabled by default (`reviewer.web: true`). Passing `--no-web`
 
 Trueground runs outside your working agent's conversation so it never shares the same tunnel vision. In Claude Code, Codex CLI, Gemini CLI, Cursor, and Antigravity, automatic lifecycle hooks (`Stop`, `AfterAgent`, `stop`) start a review when the agent edits files, runs commands, recommends a plan, or says it is done, passing a secret-redacted turn tool-trace (including failing test outputs and literal-credential flags without exposing raw secret values); other agents call Trueground through MCP (or CLI for Pi):
 
-1. **Risk-based triage (Pass 0, automatic Stop hooks):** Runs a ~5-second, zero-tool small model (`triage.provider: "auto"`, automatically selecting `gpt-6-luna` on Codex/OpenAI, `haiku` on Claude, `gemini-3.1-flash-lite` on Gemini, `fast` on Amp, or your configured local small model) to score turn risk (`0..10`) before spending full scout + verifier tokens. Low-risk routine turns below `triage.min_risk_score` (default `7`) skip silently; turns flagged `needs_web_check=true`, explicit shipping/completion claims, post-block rechecks, and explicit asks always forward to full review, and any triage error fails open.
-2. **Anchor to your goals (Pass 1, stops goal drift):** Sees only your literal owner intent and locked project facts before seeing your agent's draft, framing, or persuasion. *(Automatic Stop hooks skip Pass 1 by default to save time unless you ask for a full review; run `trueground config set hooks.skip_blind_on_stop false` to always include it.)*
-3. **Verify files and the live web (Pass 2, stops stale information):** Inspects real workspace files in read-only mode with a fast, web-capable scout (default `gpt-6.2-sol`, or upgrade to `gpt-6.3-astra` / multi-vendor `--panel`), searches the live web (when enabled), and checks local evidence snapshots.
-4. **Cross-check with a second reader (Pass 3, stops cognitive bias):** Audits every material objection, vendor split, and attempt to clear a previously failed check with a high-precision judge (default `claude:sonnet`). Weak objections self-retract. Verified defects return a structured block (`REQUIRED FIX`, `ANCHOR`, `VERIFIED EVIDENCE`, `REQUIRED CHECK BEFORE FINISHING`).
+1. **Anchor to your goals (Pass 1, stops goal drift):** Sees only your literal owner intent and locked project facts before seeing your agent's draft, framing, or persuasion. *(Automatic Stop hooks skip Pass 1 by default to save time unless you ask for a full review; run `trueground config set hooks.skip_blind_on_stop false` to always include it.)*
+2. **Verify files and the live web (Pass 2, stops stale information):** Inspects real workspace files in read-only mode with a fast, web-capable scout (default `gpt-6.2-sol`, or upgrade to `gpt-6.3-astra` / multi-vendor `--panel`), searches the live web (when enabled), and checks local evidence snapshots.
+3. **Cross-check with a second reader (Pass 3, stops cognitive bias):** Audits every material objection, vendor split, and attempt to clear a previously failed check with a high-precision judge (default `claude:sonnet`). Weak objections self-retract. Verified defects return a structured block (`REQUIRED FIX`, `ANCHOR`, `VERIFIED EVIDENCE`, `REQUIRED CHECK BEFORE FINISHING`).
 
 If nothing material is wrong, Trueground stays silent. Trueground never blocks the same turn twice in a row.
 
-**Overhead & gating:** Trivial turns (simple reads, typo fixes, formatting) and low-risk turns filtered by Pass 0 skip automatically, and Stop hooks skip Pass 1 by default. When a substantive edit, recommendation, web-verifiable claim, or ship claim triggers Pass 2 + Pass 3 verification with live web checks, expect roughly 45 to 70 seconds and your own scout/verifier model tokens (or run with `--no-triage` to always run Pass 2 on every significant turn, or `--no-verifier` for faster single-pass checks).
+**Overhead & gating:** Trivial turns (simple reads, typo fixes, formatting), subagent turns, and automated cron jobs skip automatically in `0ms`, and Stop hooks skip Pass 1 by default. When a substantive edit, recommendation, web-verifiable claim, or ship claim triggers Pass 2 + Pass 3 verification with live web checks, expect roughly 45 to 90 seconds and your own scout/verifier model tokens (or say `trueground low` / `trueground off` in chat to dial cadence down, or run with `--no-verifier` for faster single-pass checks).
 
 ## Epistemic Memory Across Compactions
 
@@ -297,11 +296,6 @@ trueground config set reviewer.web true
 trueground config set overseer_strategy rotate
 trueground config set verifier.provider claude
 trueground config set verifier.model sonnet
-trueground config set triage.enabled true               # Pass 0 stateless risk gate (fail-open)
-trueground config set triage.provider auto              # auto picks small model for your reviewer provider (or codex/claude/gemini/...)
-trueground config set triage.model null                 # null = auto small model (or set explicit ID e.g. gpt-6-luna, haiku, gemini-3.1-flash-lite)
-trueground config set triage.min_risk_score 7           # 0-10 threshold (7 validated at 97.2% defect recall across n=180)
-trueground config set triage.forward_on_web_check true  # never skip turns flagged as needing live web verification
 trueground config set hooks.block_on_minor false
 trueground config set hooks.default_level normal       # normal, low (periodic drift + ship gates), or off
 trueground config set hooks.low_every_n_turns 5        # in low mode: review every N significant turns

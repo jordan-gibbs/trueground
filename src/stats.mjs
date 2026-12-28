@@ -60,10 +60,6 @@ export function computeStats(stateDir, { projectId = null, days = null, nowMs = 
   let landscapeCards = 0;
   let estTokensSaved = 0;
   let estWebSearchesAvoided = 0;
-  let triageTurns = 0;
-  let triageSkipped = 0;
-  let triageForwarded = 0;
-  let triageWebOverrides = 0;
   let p2WebReviews = 0;
   let p2WebSearches = 0;
   let p3WebReviews = 0;
@@ -86,12 +82,6 @@ export function computeStats(stateDir, { projectId = null, days = null, nowMs = 
   const activeProjects = new Set();
 
   for (const doc of docs) {
-    if (doc.triage_totals && typeof doc.triage_totals === "object") {
-      triageTurns += Number(doc.triage_totals.turns_triaged || 0);
-      triageSkipped += Number(doc.triage_totals.skipped || 0);
-      triageForwarded += Number(doc.triage_totals.forwarded || 0);
-      triageWebOverrides += Number(doc.triage_totals.web_overrides || 0);
-    }
     for (const r of doc.reviews || []) {
       if (cutoffMs !== null) {
         const tsMs = Date.parse(r.timestamp || "");
@@ -233,12 +223,6 @@ export function computeStats(stateDir, { projectId = null, days = null, nowMs = 
       est_tokens_saved: estTokensSaved,
       est_web_searches_avoided: estWebSearchesAvoided
     },
-    triage: {
-      turns_triaged: triageTurns,
-      skipped: triageSkipped,
-      forwarded: triageForwarded,
-      web_overrides: triageWebOverrides
-    },
     web_verification: {
       pass2_web_reviews: p2WebReviews,
       pass2_web_searches: p2WebSearches,
@@ -283,12 +267,6 @@ export function formatStatsCard(stats) {
     lines.push(`Top catch types:              ${catSummary}`);
   }
   lines.push(`Review speed & caching:       ${medSec} | ${stats.tokens.cache_hit_pct}% cached input`);
-  if (stats.triage && stats.triage.turns_triaged > 0) {
-    const skipPct = Math.round((stats.triage.skipped / stats.triage.turns_triaged) * 1000) / 10;
-    lines.push(
-      `Pass 0 risk triage:           ${stats.triage.skipped}/${stats.triage.turns_triaged} skipped (${skipPct}%), ${stats.triage.web_overrides} web-check override(s)`
-    );
-  }
   if (stats.web_verification && (stats.web_verification.any_web_reviews > 0 || stats.web_verification.any_cited_public_urls > 0)) {
     const wv = stats.web_verification;
     lines.push(
@@ -326,12 +304,6 @@ export function formatStatsShare(stats) {
     `Trueground receipt${windowLabel} across ${stats.total_reviews} reviews:`,
     `- ${parts.join(" | ")}`
   ];
-  if (stats.triage && stats.triage.turns_triaged > 0) {
-    const skipPct = Math.round((stats.triage.skipped / stats.triage.turns_triaged) * 1000) / 10;
-    lines.push(
-      `Pass 0 risk triage:           ${stats.triage.skipped}/${stats.triage.turns_triaged} skipped (${skipPct}%), ${stats.triage.web_overrides} web-check override(s)`
-    );
-  }
   if (stats.web_verification && (stats.web_verification.any_web_reviews > 0 || stats.web_verification.any_cited_public_urls > 0)) {
     const wv = stats.web_verification;
     lines.push(

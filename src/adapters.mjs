@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { getQuickProviderModels, inferVendor, parseOverseerList, pickTriageModel } from "./catalog.mjs";
+import { getQuickProviderModels, inferVendor, parseOverseerList } from "./catalog.mjs";
 import { VALID_MODES, VALID_SCOPES, loadConfig, saveConfig } from "./config.mjs";
 import { detectProviders } from "./runtime.mjs";
 import {
@@ -364,145 +364,134 @@ export function recommendCrossVendorPanel(providers, primaryHost = "claude", mod
 
 export function recommendModels(providers, primaryHost = "claude") {
   const has = (p) => Boolean(providers?.[p]?.available);
-  const withTriage = (rec) => ({
-    ...rec,
-    triage: {
-      enabled: true,
-      provider: "auto",
-      resolved_provider: rec.reviewer.provider,
-      resolved_model: pickTriageModel(rec.reviewer.provider, { fallbackModel: rec.reviewer.model }),
-      min_risk_score: 7,
-      forward_on_web_check: true
-    }
-  });
   if (primaryHost === "codex") {
     if (has("claude") && has("codex")) {
-      return withTriage({
+      return {
         reviewer: { provider: "claude", model: "sonnet", reasoning_effort: "high" },
         verifier: { provider: "codex", model: "gpt-6.2-sol", reasoning_effort: "medium", enabled: true },
-        note: "Cross-model pair: Pass 0 fast triage -> Claude Sonnet scout reviews Codex work -> Codex Sol verifies material findings."
-      });
+        note: "Cross-model pair: Claude Sonnet scout reviews Codex work -> Codex Sol verifies material findings."
+      };
     }
     if (has("gemini") && has("codex")) {
-      return withTriage({
+      return {
         reviewer: { provider: "gemini", model: null, reasoning_effort: null },
         verifier: { provider: "codex", model: "gpt-6.2-sol", reasoning_effort: "medium", enabled: true },
-        note: "Cross-model pair: Pass 0 fast triage -> Gemini reviews Codex work -> Codex Sol verifies."
-      });
+        note: "Cross-model pair: Gemini reviews Codex work -> Codex Sol verifies."
+      };
     }
   }
   if (primaryHost === "gemini" || primaryHost === "antigravity") {
     if (has("codex") && has("claude")) {
-      return withTriage({
+      return {
         reviewer: { provider: "codex", model: "gpt-6.2-sol", reasoning_effort: "medium" },
         verifier: { provider: "claude", model: "sonnet", reasoning_effort: null, enabled: true },
-        note: "Cross-model pair: Pass 0 Luna triage -> Codex Sol scout (full live web) -> Claude Sonnet judge."
-      });
+        note: "Cross-model pair: Codex Sol scout (full live web) -> Claude Sonnet judge."
+      };
     }
     if (has("codex")) {
-      return withTriage({
+      return {
         reviewer: { provider: "codex", model: "gpt-6.2-sol", reasoning_effort: "medium" },
         verifier: { provider: has("gemini") ? "gemini" : "codex", model: null, reasoning_effort: null, enabled: true },
-        note: "Cross-model pair: Pass 0 Luna triage -> Codex Sol reviews work in read-only sandbox."
-      });
+        note: "Cross-model pair: Codex Sol reviews work in read-only sandbox."
+      };
     }
     if (has("claude")) {
-      return withTriage({
+      return {
         reviewer: { provider: "claude", model: "sonnet", reasoning_effort: "high" },
         verifier: { provider: has("gemini") ? "gemini" : "claude", model: has("gemini") ? null : "sonnet", reasoning_effort: null, enabled: true },
-        note: "Cross-model pair: Pass 0 Haiku triage -> Claude Sonnet reviews work in read-only isolation."
-      });
+        note: "Cross-model pair: Claude Sonnet reviews work in read-only isolation."
+      };
     }
   }
   if (has("codex") && has("claude")) {
-    return withTriage({
+    return {
       reviewer: { provider: "codex", model: "gpt-6.2-sol", reasoning_effort: "medium" },
       verifier: { provider: "claude", model: "sonnet", reasoning_effort: null, enabled: true },
-      note: "Cross-model pair: Pass 0 Luna triage -> Codex Sol scout (full live web) -> Claude Sonnet judge."
-    });
+      note: "Cross-model pair: Codex Sol scout (full live web) -> Claude Sonnet judge."
+    };
   }
   if (has("claude") && has("gemini")) {
-    return withTriage({
+    return {
       reviewer: { provider: "gemini", model: null, reasoning_effort: null },
       verifier: { provider: "claude", model: "sonnet", reasoning_effort: null, enabled: true },
-      note: "Cross-model pair: Pass 0 Flash Lite triage -> Gemini reviews in read-only plan mode -> Claude Sonnet verifies."
-    });
+      note: "Cross-model pair: Gemini reviews in read-only plan mode -> Claude Sonnet verifies."
+    };
   }
   if (has("claude")) {
-    return withTriage({
+    return {
       reviewer: { provider: "claude", model: "sonnet", reasoning_effort: "high" },
       verifier: { provider: "claude", model: "sonnet", reasoning_effort: "medium", enabled: true },
-      note: "Single-provider isolated mode: Pass 0 Haiku triage -> Claude Sonnet reviews in isolated read-only subprocess. Add codex or gemini anytime for cross-model review."
-    });
+      note: "Single-provider isolated mode: Claude Sonnet reviews in isolated read-only subprocess. Add codex or gemini anytime for cross-model review."
+    };
   }
   if (has("codex")) {
-    return withTriage({
+    return {
       reviewer: { provider: "codex", model: "gpt-6.2-sol", reasoning_effort: "medium" },
       verifier: { provider: "codex", model: "gpt-6.2-sol", reasoning_effort: "low", enabled: true },
-      note: "Single-provider isolated mode: Pass 0 Luna triage -> Codex Sol reviews in isolated read-only sandbox. Add claude or gemini anytime for cross-model review."
-    });
+      note: "Single-provider isolated mode: Codex Sol reviews in isolated read-only sandbox. Add claude or gemini anytime for cross-model review."
+    };
   }
   if (has("gemini")) {
-    return withTriage({
+    return {
       reviewer: { provider: "gemini", model: null, reasoning_effort: null },
       verifier: { provider: "gemini", model: null, reasoning_effort: null, enabled: true },
-      note: "Single-provider isolated mode: Pass 0 Flash Lite triage -> Gemini reviews in read-only plan mode."
-    });
+      note: "Single-provider isolated mode: Gemini reviews in read-only plan mode."
+    };
   }
   if (has("opencode")) {
-    return withTriage({
+    return {
       reviewer: { provider: "opencode", model: null, reasoning_effort: null },
       verifier: { provider: "opencode", model: null, reasoning_effort: null, enabled: true },
-      note: "Single-provider isolated mode via OpenCode with fast Pass 0 triage."
-    });
+      note: "Single-provider isolated mode via OpenCode."
+    };
   }
   if (has("copilot")) {
-    return withTriage({
+    return {
       reviewer: { provider: "copilot", model: "claude-sonnet-5-6", reasoning_effort: null },
       verifier: { provider: "copilot", model: "claude-sonnet-5-6", reasoning_effort: null, enabled: true },
       note: "Single-provider isolated mode via GitHub Copilot CLI."
-    });
+    };
   }
   if (has("cursor-agent")) {
-    return withTriage({
+    return {
       reviewer: { provider: "cursor-agent", model: null, reasoning_effort: null },
       verifier: { provider: "cursor-agent", model: null, reasoning_effort: null, enabled: true },
       note: "Single-provider isolated mode via Cursor CLI."
-    });
+    };
   }
   if (has("amp")) {
-    return withTriage({
+    return {
       reviewer: { provider: "amp", model: "smart", reasoning_effort: null },
       verifier: { provider: "amp", model: "smart", reasoning_effort: null, enabled: true },
-      note: "Single-provider isolated mode via Sourcegraph Amp CLI (fast Pass 0 triage -> smart scout)."
-    });
+      note: "Single-provider isolated mode via Sourcegraph Amp CLI (smart scout)."
+    };
   }
   if (has("cline")) {
-    return withTriage({
+    return {
       reviewer: { provider: "cline", model: "claude-sonnet-5-6", reasoning_effort: "medium" },
       verifier: { provider: "cline", model: "claude-sonnet-5-6", reasoning_effort: "low", enabled: true },
       note: "Single-provider isolated mode via Cline CLI."
-    });
+    };
   }
   if (has("pi")) {
-    return withTriage({
+    return {
       reviewer: { provider: "pi", model: null, reasoning_effort: "medium" },
       verifier: { provider: "pi", model: null, reasoning_effort: "low", enabled: true },
       note: "Single-provider isolated mode via Pi CLI."
-    });
+    };
   }
   if (has("openai-compatible")) {
-    return withTriage({
+    return {
       reviewer: { provider: "openai-compatible", model: "gpt-6.2-sol", reasoning_effort: null },
       verifier: { provider: "openai-compatible", model: "gpt-6.2-sol", reasoning_effort: null, enabled: true },
       note: "API mode via OPENAI_API_KEY / OPENROUTER_API_KEY (or --base-url)."
-    });
+    };
   }
-  return withTriage({
+  return {
     reviewer: { provider: "claude", model: "sonnet", reasoning_effort: "high" },
     verifier: { provider: "none", model: null, reasoning_effort: null, enabled: false },
     note: "No provider CLI or API key detected yet. Install claude, codex, gemini, opencode, copilot, cursor-agent, amp, cline, pi, or set OPENAI_API_KEY."
-  });
+  };
 }
 
 export function detectEnvironment({ cwd = process.cwd(), homeDir = os.homedir(), providersOverride = null, primaryHostOverride = null } = {}) {
@@ -621,7 +610,6 @@ export function detectEnvironment({ cwd = process.cwd(), homeDir = os.homedir(),
       hosts: detectedHosts.length > 0 ? [primaryHost] : ["claude"],
       reviewer: recommendedModels.reviewer,
       verifier: recommendedModels.verifier,
-      triage: recommendedModels.triage,
       panel: crossPanel,
       note: recommendedModels.note,
       command: `trueground setup --non-interactive --scope global --mode ${recommendedMode} --host ${primaryHost} --reviewer ${recommendedModels.reviewer.provider}${revModelFlag}${revEffortFlag}${verFlag}`,
@@ -1146,7 +1134,6 @@ export function setupTrueground({
   overseers = null,
   overseerStrategy = null,
   verifier = {},
-  triage = {},
   evidenceDir = null,
   allowAgentModelOverride = false,
   cleanLegacy = false
@@ -1188,18 +1175,6 @@ export function setupTrueground({
       ...(verifier.base_url !== undefined ? { base_url: verifier.base_url } : {}),
       ...(verifier.api_key_env !== undefined ? { api_key_env: verifier.api_key_env } : {}),
       ...(verifier.enabled !== undefined ? { enabled: Boolean(verifier.enabled) } : {})
-    },
-    triage: {
-      ...cur.triage,
-      ...(triage.enabled !== undefined ? { enabled: Boolean(triage.enabled) } : {}),
-      ...(triage.provider ? { provider: triage.provider } : {}),
-      ...(triage.model !== undefined ? { model: triage.model } : {}),
-      ...(triage.reasoning_effort !== undefined ? { reasoning_effort: triage.reasoning_effort } : {}),
-      ...(triage.min_risk_score !== undefined ? { min_risk_score: Number(triage.min_risk_score) } : {}),
-      ...(triage.forward_on_web_check !== undefined ? { forward_on_web_check: Boolean(triage.forward_on_web_check) } : {}),
-      ...(triage.always_review_commit !== undefined ? { always_review_commit: Boolean(triage.always_review_commit) } : {}),
-      ...(triage.base_url !== undefined ? { base_url: triage.base_url } : {}),
-      ...(triage.api_key_env !== undefined ? { api_key_env: triage.api_key_env } : {})
     },
     policy: {
       ...cur.policy,

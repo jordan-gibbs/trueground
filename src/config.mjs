@@ -37,21 +37,6 @@ export const VALID_VERIFIER_PROVIDERS = new Set([
   "none",
   "fake"
 ]);
-export const VALID_TRIAGE_PROVIDERS = new Set([
-  "auto",
-  "codex",
-  "claude",
-  "gemini",
-  "opencode",
-  "copilot",
-  "cursor-agent",
-  "amp",
-  "cline",
-  "pi",
-  "openai-compatible",
-  "none",
-  "fake"
-]);
 export const VALID_MODES = new Set(["hooks+mcp", "prompt+mcp", "mcp"]);
 export const VALID_SCOPES = new Set(["global", "local"]);
 export const VALID_OVERSEER_STRATEGIES = new Set(["all", "rotate"]);
@@ -126,18 +111,6 @@ export function defaultConfig() {
       api_key_env: null,
       timeout_ms: 120_000
     },
-    triage: {
-      enabled: true,
-      provider: "auto",
-      model: null,
-      reasoning_effort: null,
-      min_risk_score: 7,
-      forward_on_web_check: true,
-      always_review_commit: true,
-      base_url: null,
-      api_key_env: null,
-      timeout_ms: 25_000
-    },
     hooks: {
       enabled: true,
       default_level: "normal",
@@ -185,7 +158,6 @@ function deepMergeConfig(base, over) {
     overseers: Array.isArray(over.overseers) ? structuredClone(over.overseers) : structuredClone(base.overseers || []),
     overseer_strategy: over.overseer_strategy || base.overseer_strategy || "all",
     verifier: { ...base.verifier, ...(over.verifier || {}) },
-    triage: { ...base.triage, ...(over.triage || {}) },
     hooks: { ...base.hooks, ...(over.hooks || {}) },
     policy: { ...base.policy, ...(over.policy || {}) },
     landscape: { ...base.landscape, ...(over.landscape || {}) },
@@ -193,6 +165,8 @@ function deepMergeConfig(base, over) {
     setup: { ...base.setup, ...(over.setup || {}) },
     projects: { ...(base.projects || {}), ...(over.projects || {}) }
   };
+  // Strip removed legacy Pass 0 triage block cleanly when upgrading from v1.3.0/v1.3.1.
+  delete next.triage;
   // Migrate legacy top-level toast_notifications cleanly.
   if (over.toast_notifications !== undefined && over.ui?.toast_notifications === undefined) {
     next.ui.toast_notifications = Boolean(over.toast_notifications);
@@ -226,20 +200,6 @@ function applyEnvOverrides(cfg, env = process.env) {
   if (env.TRUEGROUND_VERIFIER_API_KEY_ENV) out.verifier.api_key_env = String(env.TRUEGROUND_VERIFIER_API_KEY_ENV).trim();
   const verEnabled = parseBoolEnv(env.TRUEGROUND_VERIFIER_ENABLED);
   if (verEnabled !== undefined) out.verifier.enabled = verEnabled;
-
-  const triageEnabled = parseBoolEnv(env.TRUEGROUND_TRIAGE_ENABLED);
-  if (triageEnabled !== undefined) out.triage.enabled = triageEnabled;
-  if (env.TRUEGROUND_TRIAGE_PROVIDER) out.triage.provider = String(env.TRUEGROUND_TRIAGE_PROVIDER).trim();
-  if (env.TRUEGROUND_TRIAGE_MODEL) out.triage.model = String(env.TRUEGROUND_TRIAGE_MODEL).trim();
-  if (env.TRUEGROUND_TRIAGE_EFFORT) out.triage.reasoning_effort = String(env.TRUEGROUND_TRIAGE_EFFORT).trim();
-  if (env.TRUEGROUND_TRIAGE_MIN_SCORE !== undefined && env.TRUEGROUND_TRIAGE_MIN_SCORE !== "") {
-    const parsedMin = Number(env.TRUEGROUND_TRIAGE_MIN_SCORE);
-    if (Number.isFinite(parsedMin)) out.triage.min_risk_score = parsedMin;
-  }
-  const triageFwdWeb = parseBoolEnv(env.TRUEGROUND_TRIAGE_FORWARD_WEB);
-  if (triageFwdWeb !== undefined) out.triage.forward_on_web_check = triageFwdWeb;
-  if (env.TRUEGROUND_TRIAGE_BASE_URL) out.triage.base_url = String(env.TRUEGROUND_TRIAGE_BASE_URL).trim();
-  if (env.TRUEGROUND_TRIAGE_API_KEY_ENV) out.triage.api_key_env = String(env.TRUEGROUND_TRIAGE_API_KEY_ENV).trim();
 
   if (env.TRUEGROUND_OVERSEER_STRATEGY) out.overseer_strategy = String(env.TRUEGROUND_OVERSEER_STRATEGY).trim();
   if (env.TRUEGROUND_OVERSEERS) {
@@ -335,18 +295,6 @@ export function validateConfig(cfg) {
       `Unsupported verifier.provider "${verProv}". Supported: ${Array.from(VALID_VERIFIER_PROVIDERS).filter((p) => p !== "fake").join(", ")}.`,
       2
     );
-  }
-  const triProv = String(cfg?.triage?.provider || "auto").trim().toLowerCase();
-  if (!VALID_TRIAGE_PROVIDERS.has(triProv) || triProv === "fake") {
-    throw new TruegroundError(
-      "INVALID_CONFIG",
-      `Unsupported triage.provider "${triProv}". Supported: ${Array.from(VALID_TRIAGE_PROVIDERS).filter((p) => p !== "fake").join(", ")}.`,
-      2
-    );
-  }
-  const triMin = cfg?.triage?.min_risk_score;
-  if (triMin !== undefined && triMin !== null && (!Number.isFinite(Number(triMin)) || Number(triMin) < 0 || Number(triMin) > 10)) {
-    throw new TruegroundError("INVALID_CONFIG", `Invalid triage.min_risk_score "${triMin}". Must be a number between 0 and 10.`, 2);
   }
   const strat = cfg?.overseer_strategy || "all";
   if (!VALID_OVERSEER_STRATEGIES.has(strat)) {
